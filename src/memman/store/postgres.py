@@ -24,6 +24,7 @@ import hashlib
 import json
 import logging
 import os
+import re
 import time
 from collections.abc import Iterator
 from contextlib import contextmanager
@@ -176,6 +177,36 @@ create index if not exists idx_oplog_created_{schema}
 """
 
 
+def _dsn_parses(dsn: str) -> bool:
+    """True when libpq parses dsn the way its writer meant.
+
+    Parameters
+    ----------
+    dsn : str
+        Connection string, URI or key=value.
+
+    Returns
+    -------
+    bool
+        False on a libpq parse error, a URI with a second `@` before
+        its `?`, or a port other than digits, commas, spaces and `+`.
+        The last two come from an unencoded `@` or `/` in a URI
+        password. libpq quotes the offending text back, and it can hold
+        part of the password, so a caller reports False without any
+        driver text.
+    """
+    from psycopg import ProgrammingError
+    from psycopg.conninfo import conninfo_to_dict
+    try:
+        params = conninfo_to_dict(dsn)
+    except ProgrammingError:
+        return False
+    if (dsn.startswith(('postgresql://', 'postgres://'))
+            and dsn.split('?', 1)[0].count('@') > 1):
+        return False
+    return re.fullmatch(r'[\d,\s+]*', params.get('port', '')) is not None
+
+
 def _open_connection(
         dsn: str, *, autocommit: bool = False,
         keepalives: bool = False,
@@ -213,7 +244,9 @@ def _open_connection(
     Raises
     ------
     BackendError
-        When the server is unreachable or rejects the connection.
+        When the server is unreachable or rejects the connection, or
+        `_dsn_parses` rejects the DSN. That rejection carries no driver
+        text, since libpq can quote the password back.
     """
     import psycopg
     from pgvector.psycopg import register_vector as _register_vector
@@ -226,6 +259,10 @@ def _open_connection(
     # An unreachable or rejecting server is an ordinary operator
     # condition. The lock paths call this directly, bypassing
     # `_connection`, so the translation happens here.
+    if not _dsn_parses(dsn):
+        raise BackendError(
+            'postgres connection failed: the DSN does not parse;'
+            ' percent-encode any @, / or % in a URI password')
     try:
         conn = psycopg.connect(dsn, **kwargs)
         if register_vector:

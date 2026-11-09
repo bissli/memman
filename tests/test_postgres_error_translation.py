@@ -9,7 +9,10 @@ the statement -- `_read_stored_dim` returns None when the schema is
 absent -- which runs first and keeps that branch intact.
 """
 
+import traceback
+
 import pytest
+from memman.migrate import MigrateError, preflight
 from memman.store.errors import BackendError
 
 psycopg = pytest.importorskip('psycopg')
@@ -17,6 +20,12 @@ psycopg = pytest.importorskip('psycopg')
 from memman.store import postgres as pg  # noqa: E402
 
 DEAD_DSN = 'postgresql://u:p@127.0.0.1:1/nodb'
+MALFORMED_DSNS = [
+    'postgresql://u:SECRET%zz@127.0.0.1:1/nodb',
+    'postgresql://u:SE@SECRET@127.0.0.1:1/nodb',
+    'postgresql://u:Ab@SECRET/pW@127.0.0.1:1/nodb',
+    'host=127.0.0.1 port=SECRET',
+    ]
 
 
 def test_connection_scope_translates_a_statement_error(monkeypatch):
@@ -141,3 +150,52 @@ def test_open_postgres_backend_reports_a_dead_server_as_backend_error():
     """
     with pytest.raises(BackendError):
         pg.open_postgres_backend('shop', DEAD_DSN)
+
+
+@pytest.mark.parametrize('dsn', MALFORMED_DSNS)
+def test_open_connection_withholds_a_malformed_dsn_password(dsn):
+    """A DSN that fails to parse keeps its password out of the error.
+
+    Mutation: carrying the driver text into the `BackendError` message
+    or its cause for any of the three cases, or dropping the host or
+    port check.
+    Oracle: libpq quotes back an invalid percent-encoded password, a
+    host holding part of a password with an unescaped `@`, and a
+    non-integer port, so `SECRET` appears in the driver text of each.
+    """
+    with pytest.raises(BackendError) as caught:
+        pg._open_connection(dsn)
+    rendered = ''.join(traceback.format_exception(caught.value))
+    assert 'SECRET' not in rendered
+
+
+@pytest.mark.parametrize('dsn', MALFORMED_DSNS)
+def test_migrate_preflight_withholds_a_malformed_dsn_password(dsn):
+    """`memman migrate` keeps a malformed DSN's password out of its error.
+
+    Mutation: carrying the driver text into the `MigrateError` message
+    or its cause, or skipping the DSN check before connecting.
+    Oracle: the libpq quotes of the `_open_connection` test.
+    """
+    with pytest.raises(MigrateError) as caught:
+        preflight(dsn)
+    rendered = ''.join(traceback.format_exception(caught.value))
+    assert 'SECRET' not in rendered
+
+
+@pytest.mark.parametrize('dsn', [
+    'postgresql://u:pw@h1:5432,h2:5433/db',
+    'postgresql://u:pw@[::1]:5432/db',
+    'postgresql://u%40corp:pw@h/db',
+    'postgresql://u:pw@h/db?options=-c%20x@y',
+    'postgresql:///db?host=/var/run/postgresql',
+    "host=a,b port=' 5432,+5433' password=p@s@s",
+    ])
+def test_dsn_parses_accepts_a_dsn_libpq_connects_with(dsn):
+    """The DSN check passes every shape libpq accepts.
+
+    Mutation: counting `@` past the `?` or in key=value form, or a
+    port pattern that refuses the spaces and sign libpq allows.
+    Oracle: hand-picked DSNs libpq parses into a usable host and port.
+    """
+    assert pg._dsn_parses(dsn)

@@ -179,7 +179,7 @@ These paths stay under `~/.memman` regardless of the data directory:
 
 - The four state files: `scheduler.state`, `scheduler.serve_interval`, `debug.state`, and `backup.state`.
 - `bin/` and `logs/debug.log`.
-- The four files that receive scheduler output, `logs/enrich.{log,err}` and `logs/backup.{log,err}`. The systemd units write to `%h/.memman/logs`, and the launchd wrappers record the absolute home path at install time, so neither reads the data directory setting.
+- The four files that receive scheduler output, `logs/enrich.{log,err}` and `logs/backup.{log,err}`. The systemd units write to `%h/.memman/logs`, and the launchd wrappers record the absolute home path at install time, so neither reads the data directory setting. Both schedulers run the workers under umask 0077, so the four output files and every file a worker creates, `memman.log` included, are owner-only.
 
 `memman scheduler status` prints the log paths. `memman log worker --stack` reads the rotated worker log together with its backups.
 

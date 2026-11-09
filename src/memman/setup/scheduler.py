@@ -702,6 +702,7 @@ def _install_systemd(binary: str, data_dir: str,
         'Description=MemMan enrichment worker\n\n'
         '[Service]\n'
         'Type=oneshot\n'
+        'UMask=0077\n'
         f'Environment="MEMMAN_DATA_DIR={data_dir}"\n'
         'Environment=MEMMAN_WORKER=1\n'
         f'EnvironmentFile={env_file}\n'
@@ -794,6 +795,7 @@ def _install_launchd(binary: str, data_dir: str,
         '  </array>\n'
         f'  <key>StartInterval</key><integer>{interval_seconds}</integer>\n'
         '  <key>RunAtLoad</key><true/>\n'
+        '  <key>Umask</key><integer>63</integer>\n'
         f'  <key>StandardOutPath</key><string>{log_path}</string>\n'
         f'  <key>StandardErrorPath</key><string>{err_path}</string>\n'
         '</dict></plist>\n')
@@ -960,6 +962,7 @@ def _install_systemd_backup(binary: str, data_dir: str,
         'Description=MemMan backup worker\n\n'
         '[Service]\n'
         'Type=oneshot\n'
+        'UMask=0077\n'
         f'Environment="MEMMAN_DATA_DIR={data_dir}"\n'
         f'Environment="PATH={install_path}"\n'
         'Environment=MEMMAN_WORKER=1\n'
@@ -1075,6 +1078,7 @@ def _install_launchd_backup(
         '  </array>\n'
         + _render_launchd_calendar(calendar)
         + '  <key>RunAtLoad</key><false/>\n'
+        '  <key>Umask</key><integer>63</integer>\n'
         f'  <key>StandardOutPath</key><string>{log_path}</string>\n'
         f'  <key>StandardErrorPath</key><string>{err_path}</string>\n'
         '</dict></plist>\n')

@@ -252,7 +252,12 @@ def preflight(dsn: str) -> dict[str, bool]:
         missing).
     """
     import psycopg
+    from memman.store.postgres import _dsn_parses
 
+    if not _dsn_parses(dsn):
+        raise MigrateError(
+            'cannot connect to postgres: the DSN does not parse;'
+            ' percent-encode any @, / or % in a URI password')
     try:
         conn = psycopg.connect(dsn, autocommit=True)
     except Exception as exc:

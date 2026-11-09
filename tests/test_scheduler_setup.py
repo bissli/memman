@@ -177,6 +177,36 @@ class TestInstall:
         subprocess.run(['sh', result['wrapper_path']], check=False)
         assert not marker.exists()
 
+    @pytest.mark.parametrize(('platform_name', 'job', 'umask_line'), [
+        ('systemd', 'drain', 'UMask=0077\n'),
+        ('systemd', 'backup', 'UMask=0077\n'),
+        ('launchd', 'drain', '<key>Umask</key><integer>63</integer>'),
+        ('launchd', 'backup', '<key>Umask</key><integer>63</integer>'),
+        ])
+    def test_unit_creates_its_logs_owner_only(
+            self, platform_name, job, umask_line, fake_home, fake_binary,
+            monkeypatch):
+        """Verify every worker unit sets an owner-only umask.
+
+        Mutation: a unit without the umask line, so the scheduler
+            creates the log files it redirects to under the login
+            umask, group-readable under 0002.
+        Oracle: the literal unit line, 0077 written as launchd's
+            decimal 63.
+        """
+        monkeypatch.setattr(sch, 'detect_scheduler', lambda: platform_name)
+        _record_subprocess(monkeypatch)
+        data_dir = fake_home / '.memman'
+        if job == 'drain':
+            result = sch.install(
+                data_dir=str(data_dir),
+                knobs=_knobs(api_key='sk-or-x'),
+                interval_seconds=1800)
+        else:
+            result = sch.install_backup(str(data_dir), '0 3 * * *')
+        unit_key = 'service_path' if platform_name == 'systemd' else 'plist_path'
+        assert umask_line in Path(result[unit_key]).read_text()
+
     def test_install_writes_both_keys_to_env_file(
             self, fake_home, fake_binary, monkeypatch):
         """Verify install writes the API key and the endpoint at mode 600.
