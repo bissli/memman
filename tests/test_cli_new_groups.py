@@ -12,7 +12,7 @@ from datetime import datetime
 from pathlib import Path
 
 import pytest
-from memman.queue import open_queue_db
+from memman.queue import enqueue, open_queue_db, queue_db
 from memman.setup import scheduler as sch
 from tests.conftest import fake_subprocess, invoke
 
@@ -361,3 +361,24 @@ def test_scheduler_start_leaves_an_old_untried_write_pending(
     finally:
         conn.close()
     assert status == 'pending'
+
+
+def test_queue_show_prints_the_target_and_meta(runner):
+    """Verify `queue show` reports what a queued replace targets and carries.
+
+    Mutation: leaving replaced_id or meta out of `get_row`, or printing
+        meta as its stored JSON text.
+    Oracle: the id and pair passed to enqueue.
+    """
+    with queue_db(runner[1]) as conn:
+        row_id, _ = enqueue(
+            conn, 'default', 'the retry cap is four',
+            replaced_id='old-row', meta={'doc': 'docs/auth.md'})
+        plain_id, _ = enqueue(conn, 'default', 'a plain write')
+    show = ['scheduler', 'queue', 'show']
+    row = json.loads(invoke(runner, [*show, str(row_id)]).output)
+    plain = json.loads(invoke(runner, [*show, str(plain_id)]).output)
+    assert row['replaced_id'] == 'old-row'
+    assert row['meta'] == {'doc': 'docs/auth.md'}
+    assert plain['replaced_id'] is None
+    assert plain['meta'] is None

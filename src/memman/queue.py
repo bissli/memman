@@ -13,7 +13,7 @@ import os
 import sqlite3
 import time
 import uuid
-from collections.abc import Iterator
+from collections.abc import Generator
 from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
@@ -101,7 +101,7 @@ def open_queue_db(base_dir: str) -> sqlite3.Connection:
 
 
 @contextmanager
-def queue_db(base_dir: str) -> Iterator[sqlite3.Connection]:
+def queue_db(base_dir: str) -> Generator[sqlite3.Connection, None, None]:
     """Context-managed open/close around `open_queue_db`.
 
     The deferred-write queue is always SQLite, so this is the canonical
@@ -585,12 +585,12 @@ def get_row(
         conn: sqlite3.Connection,
         row_id: int,
         ) -> dict | None:
-    """Return full row (including content) as a dict.
+    """One queue row by column name, `meta` decoded, or None when gone.
     """
     sql = """
 select id, store, content, queued_at, claimed_at,
        worker_pid, attempts, status, last_error, processed_at,
-       queue_uuid, author
+       queue_uuid, author, replaced_id, meta
 from queue
 where id = ?
 """
@@ -604,6 +604,8 @@ where id = ?
         'attempts': row[6], 'status': row[7],
         'last_error': row[8], 'processed_at': row[9],
         'queue_uuid': row[10], 'author': row[11],
+        'replaced_id': row[12],
+        'meta': json.loads(row[13]) if row[13] else None,
         }
 
 
