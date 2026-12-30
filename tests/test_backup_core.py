@@ -407,6 +407,37 @@ class TestRestore:
         conn.close()
         assert count == 4
 
+    def test_restore_drops_the_queue_wal_and_shm(self, tmp_path):
+        """Restore removes the WAL and SHM belonging to the replaced queue.
+
+        Mutation: replacing queue.db and leaving its log files, which
+            SQLite then replays over the restored rows.
+        Oracle: the log of a live destination queue, copied beside it
+            as a killed worker leaves it, and the one row bundled.
+        """
+        data_dir = _data_dir()
+        _seed_store(data_dir, 'default', n=1)
+        with queue_db(data_dir) as conn:
+            enqueue(conn, 'default', 'the bundled write')
+        bundle = build_bundle(data_dir, str(tmp_path / 'arch_qwal'))['bundle']
+
+        dest = tmp_path / 'dest_qwal'
+        with queue_db(str(dest)) as conn:
+            enqueue(conn, 'default', 'a stale write')
+            stale = {
+                side: (dest / f'queue.db{side}').read_bytes()
+                for side in ('-wal', '-shm')}
+        for side, data in stale.items():
+            (dest / f'queue.db{side}').write_bytes(data)
+
+        restore(bundle, str(dest))
+
+        assert not (dest / 'queue.db-wal').exists()
+        assert not (dest / 'queue.db-shm').exists()
+        with queue_db(str(dest)) as conn:
+            rows = conn.execute('select content from queue').fetchall()
+        assert rows == [('the bundled write',)]
+
     def test_reports_missing_secrets(self, tmp_path):
         """A fresh restore lists secret keys the operator must re-enter.
 

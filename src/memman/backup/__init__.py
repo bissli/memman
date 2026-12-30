@@ -556,6 +556,8 @@ def restore(bundle_path: str, data_dir: str) -> dict[str, Any]:
             try:
                 shutil.copy2(queue_member, tmp_queue)
                 os.replace(tmp_queue, dst_queue)
+                for side in (QUEUE_FILENAME + '-wal', QUEUE_FILENAME + '-shm'):
+                    (dst_queue.parent / side).unlink(missing_ok=True)
             except OSError:
                 tmp_queue.unlink(missing_ok=True)
                 raise
