@@ -413,6 +413,16 @@ stored, the row sits under the printed `id`. When the retried target
 of an unlinked `replace` is stored, the topic has two current rows,
 so replace one of them.
 
+`queue retry` refuses a failed `replace` once another correction of
+its target is stored or queued. The refusal says the target was since
+replaced by `<id>` and names three commands: `memman scheduler queue
+show <queue_id>` reads the failed text, `memman replace <id>
+"<text>"` writes it against the current row if it is still right, and
+`memman scheduler queue discard <queue_id>` deletes the failed write.
+`queue discard` deletes one failed write for good and refuses a write
+in any other status. `store merge` and `store drop` refuse while the
+branch has a failed write, so discard one that will never be retried.
+
 ## Forgetting
 
 ```bash

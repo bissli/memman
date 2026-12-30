@@ -283,6 +283,7 @@ def find_pending_replace(
         conn: sqlite3.Connection,
         store: str,
         replaced_id: str,
+        after_id: int = 0,
         ) -> tuple[str, str] | None:
     """Return the newest pending replace of one target, or None.
 
@@ -294,6 +295,8 @@ def find_pending_replace(
         Only writes queued for this store match.
     replaced_id : str
         Full id of the target, stored or queued.
+    after_id : int, default 0
+        Only writes queued after this queue row id match.
 
     Returns
     -------
@@ -303,11 +306,11 @@ def find_pending_replace(
     """
     sql = """
 select queue_uuid, content from queue
-where store = ? and status = 'pending' and replaced_id = ?
+where store = ? and status = 'pending' and replaced_id = ? and id > ?
 order by id desc
 limit 1
 """
-    row = conn.execute(sql, (store, replaced_id)).fetchone()
+    row = conn.execute(sql, (store, replaced_id, after_id)).fetchone()
     return (row[0], row[1]) if row else None
 
 
@@ -623,6 +626,15 @@ set status = 'pending',
 where id = ? and status = ?
 """
     cur = conn.execute(sql, (row_id, STATUS_FAILED))
+    return cur.rowcount > 0
+
+
+def discard_row(conn: sqlite3.Connection, row_id: int) -> bool:
+    """Delete a failed row. Returns True if a row was deleted.
+    """
+    cur = conn.execute(
+        'delete from queue where id = ? and status = ?',
+        (row_id, STATUS_FAILED))
     return cur.rowcount > 0
 
 

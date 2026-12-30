@@ -588,6 +588,7 @@ memman scheduler queue list [--limit N]    # status counts and recent writes (de
 memman scheduler queue failed [--limit N]  # failed writes (default 50)
 memman scheduler queue show <row_id>       # one write in full
 memman scheduler queue retry <row_id>      # return one failed write to pending
+memman scheduler queue discard <row_id>    # delete one failed write for good
 memman scheduler queue purge --done        # delete done writes
 ```
 
@@ -598,6 +599,8 @@ memman scheduler queue purge --done        # delete done writes
 | `pending` | Waiting for a drain, or claimed by one. The next drain takes over a claim older than 600 seconds. A write keeps this status however long the scheduler stays stopped.                  |
 | `done`    | Stored. Later maintenance deletes completed entries older than 60 seconds.                                                                                                             |
 | `failed`  | Five attempts failed. The waits between attempts are 60, 120, 240, and 480 seconds. The text stays in the queue, and no automatic step deletes it. `queue retry <row_id>` requeues it. |
+
+`queue retry` refuses a failed `replace` in two cases: its store cannot open, or another correction of its target was stored or queued since. The second refusal names the current memory, and three commands: `queue show <row_id>` reads the failed text, `memman replace <id> "<text>"` writes it against the current memory, and `queue discard <row_id>` deletes the failed write. `queue discard` refuses a write in any other status. `store merge` and `store drop` refuse while the branch has a failed write, so a write that will never be retried needs a discard.
 
 ---
 

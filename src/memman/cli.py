@@ -45,11 +45,11 @@ from memman.exceptions import ConfigError, EmbedCredentialError
 from memman.exceptions import EmbedFingerprintError
 from memman.migrate import MigrateError, SchemaState
 from memman.migrate import _verify_destination_counts, held_drain_lock
-from memman.queue import STATUS_FAILED, claim, enqueue, find_pending
-from memman.queue import find_pending_replace, finish_worker_run, get_row
-from memman.queue import last_worker_run, list_pending, list_rows, mark_done
-from memman.queue import mark_failed, purge_done, queue_db, queue_db_path
-from memman.queue import retry_row, start_worker_run
+from memman.queue import STATUS_FAILED, claim, discard_row, enqueue
+from memman.queue import find_pending, find_pending_replace, finish_worker_run
+from memman.queue import get_row, last_worker_run, list_pending, list_rows
+from memman.queue import mark_done, mark_failed, purge_done, queue_db
+from memman.queue import queue_db_path, retry_row, start_worker_run
 from memman.queue import stats as queue_stats
 from memman.setup.archive import archive_postgres_schema
 from memman.store import factory
@@ -2258,17 +2258,83 @@ def queue_retry(ctx: click.Context, row_id: int) -> None:
     ----------
     row_id : int
         Queue row id, as `scheduler queue failed` lists it. A row not
-        in status `failed` is refused.
+        in status `failed` is refused. So is a replace whose store
+        cannot open, or whose target another replace, stored or queued
+        later, has since replaced.
 
     Examples
     --------
     memman scheduler queue retry 42
     """
+    data_dir = ctx.obj['data_dir']
+    with queue_db(data_dir) as conn:
+        row = get_row(conn, row_id)
+        if (row is None or row['status'] != STATUS_FAILED
+                or row['replaced_id'] is None):
+            retried = retry_row(conn, row_id)
+        else:
+            store, target_id = row['store'], row['replaced_id']
+            # psycopg's default connect timeout can block for minutes.
+            os.environ.setdefault('PGCONNECT_TIMEOUT', '3')
+            with factory.open_backend(
+                    store, data_dir, read_only=True) as backend:
+                # A branch opens its parent on the first read, and a
+                # Postgres parent that never answers would block every
+                # `remember` if that read ran under the lock.
+                backend.nodes.get_include_deleted(target_id)
+                conn.execute('begin immediate')
+                try:
+                    current_id = target_id
+                    pending = find_pending_replace(
+                        conn, store, target_id, after_id=row_id)
+                    if pending is not None:
+                        current_id = pending[0]
+                    elif not backend.nodes.has_row_with_queue_uuid(
+                            row['queue_uuid']):
+                        current_id = _queued_replace_target(
+                            backend, target_id)
+                    if current_id != target_id:
+                        raise click.ClickException(
+                            f'queue row {row_id} replaces insight'
+                            f' {target_id} in store {store!r}, since'
+                            f' replaced by {current_id}; read the failed'
+                            f' text with memman scheduler queue show {row_id},'
+                            ' then write it against the current row with'
+                            f' memman replace {current_id} "<text>" if it is'
+                            ' still right, or delete it with memman scheduler'
+                            f' queue discard {row_id}')
+                    retried = retry_row(conn, row_id)
+                except BaseException:
+                    conn.execute('rollback')
+                    raise
+                conn.execute('commit')
+    if not retried:
+        raise click.ClickException(
+            f'queue row {row_id} not found or not in failed state')
+    _json_out({'action': 'requeued', 'queue_id': row_id})
+
+
+@queue.command('discard')
+@click.argument('row_id', type=int)
+@click.pass_context
+def queue_discard(ctx: click.Context, row_id: int) -> None:
+    """Delete one failed write for good.
+
+    Parameters
+    ----------
+    row_id : int
+        Queue row id, as `scheduler queue failed` lists it. A row not
+        in status `failed` is refused.
+
+    Examples
+    --------
+    memman scheduler queue discard 42
+    """
     with queue_db(ctx.obj['data_dir']) as conn:
-        if not retry_row(conn, row_id):
+        if not discard_row(conn, row_id):
             raise click.ClickException(
                 f'queue row {row_id} not found or not in failed state')
-        _json_out({'action': 'requeued', 'queue_id': row_id})
+    _json_out({'action': 'discarded', 'queue_id': row_id})
 
 
 @queue.command('purge')

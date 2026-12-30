@@ -31,7 +31,7 @@ import os
 import secrets
 import shutil
 import sqlite3
-from collections.abc import Iterator
+from collections.abc import Generator
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
@@ -116,7 +116,7 @@ def _acquire_drain_lock(data_dir: str) -> int:
 
 @contextlib.contextmanager
 def held_family(
-        data_dir: str, store: str) -> Iterator[list[tuple[str, Backend]]]:
+        data_dir: str, store: str) -> Generator[list[tuple[str, Backend]], None, None]:
     """Open a store's family for an in-place edit, under the drain lock.
 
     The family is the parent plus every local branch of it, whichever
@@ -370,7 +370,8 @@ group by status
     if counts.get('failed'):
         parts.append(
             f'{counts["failed"]} failed (see memman scheduler queue'
-            ' failed, then memman scheduler queue retry)')
+            ' failed, then memman scheduler queue retry or memman'
+            ' scheduler queue discard)')
     return (
         f'store {branch!r} has queued writes: {"; ".join(parts)}; re-run'
         ' after the queue is clear')
@@ -704,7 +705,9 @@ def merge_branch(data_dir: str, branch: str) -> dict[str, Any]:
                         f'store {parent!r} has a pending or failed replace of a'
                         ' row the branch retired, directly or by its chain; run'
                         ' memman scheduler trigger and wait for the drain, or see'
-                        ' memman scheduler queue failed, then re-run')
+                        ' memman scheduler queue failed, then memman scheduler'
+                        ' queue retry or memman scheduler queue discard; then'
+                        ' re-run')
             if refusal:
                 raise click.ClickException(refusal)
         except BaseException:
