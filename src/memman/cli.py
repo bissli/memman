@@ -1271,7 +1271,7 @@ def _maybe_fire_backup(
         return
     if settle is not None:
         settle()
-    from memman.backup import run_backup
+    from memman.backup import missing_parts, run_backup
 
     # Notes:
     # - No `drain.lock` is taken: the snapshot is online, and the bundle
@@ -1280,8 +1280,11 @@ def _maybe_fire_backup(
     # - `build_bundle` is local-disk-bound and cloud sync of the target
     #   is async, so the run stays inline.
     try:
-        run_backup(data_dir)
-        write_backup_state(minute_key)
+        missing = missing_parts(run_backup(data_dir))
+        if missing:
+            logger.error(f'scheduler serve: the backup lacks {missing}')
+        else:
+            write_backup_state(minute_key)
     except Exception as exc:
         logger.error('scheduler serve: backup failed: %s', exc)
 
@@ -2866,6 +2869,9 @@ def backup(ctx: click.Context) -> None:
 @click.pass_context
 def backup_run(ctx: click.Context, target: str | None) -> None:
     """Build one backup bundle now (TARGET or MEMMAN_BACKUP_TARGET).
+
+    Exits 1 when the bundle lacks a store or the queue. The reply then
+    names each under `failed` and `queue_failed`.
     """
     data_dir = ctx.obj['data_dir']
     target = target or config.get(config.BACKUP_TARGET)
@@ -2873,8 +2879,11 @@ def backup_run(ctx: click.Context, target: str | None) -> None:
         raise click.ClickException(
             'no target; pass TARGET or set MEMMAN_BACKUP_TARGET'
             " via 'memman backup schedule'")
-    from memman.backup import run_backup
-    _json_out({'action': 'backed_up', **run_backup(data_dir, target)})
+    from memman.backup import missing_parts, run_backup
+    result = run_backup(data_dir, target)
+    _json_out({'action': 'backed_up', **result})
+    if missing_parts(result):
+        ctx.exit(1)
 
 
 @backup.command('schedule')
@@ -2940,6 +2949,7 @@ def backup_list(target: str | None) -> None:
     if not target:
         raise click.ClickException(
             'no target; pass TARGET or set MEMMAN_BACKUP_TARGET')
+    from memman.backup import failed_stores, read_sidecar
     target_path = pathlib.Path(os.path.expanduser(target))
     backups: list[dict] = []
     if target_path.is_dir():
@@ -2947,16 +2957,14 @@ def backup_list(target: str | None) -> None:
                 target_path.glob('memman-backup-*.tar.gz.manifest.json')):
             bundle = sidecar.with_name(
                 sidecar.name[:-len('.manifest.json')])
-            try:
-                manifest = json.loads(sidecar.read_text())
-            except (OSError, json.JSONDecodeError):
-                manifest = {}
+            manifest = read_sidecar(bundle)
+            stores = manifest.get('stores', [])
             backups.append({
                 'bundle': str(bundle),
                 'created_at_utc': manifest.get('created_at_utc'),
                 'host': manifest.get('host'),
-                'stores': [
-                    s.get('name') for s in manifest.get('stores', [])],
+                'stores': [s.get('name') for s in stores],
+                'failed_stores': failed_stores(stores),
                 'size_bytes': (
                     bundle.stat().st_size if bundle.exists() else None),
                 })
@@ -2966,7 +2974,11 @@ def backup_list(target: str | None) -> None:
 @backup.command('status')
 def backup_status() -> None:
     """Report backup config, schedule, last fire, and latest bundle.
+
+    The latest bundle is this host's. `failed_stores` names the stores
+    it lacks.
     """
+    from memman.backup import failed_stores, host_bundles, read_sidecar
     from memman.setup import scheduler as sched
 
     cron = config.get(config.BACKUP_CRON)
@@ -2981,6 +2993,7 @@ def backup_status() -> None:
         'installed': False,
         'next_run': None,
         'latest_bundle': None,
+        'failed_stores': [],
         }
     try:
         kind = sched.detect_scheduler()
@@ -3007,11 +3020,11 @@ def backup_status() -> None:
                  / f'{sched.LAUNCHD_BACKUP_LABEL}.plist')
         out['installed'] = plist.exists()
     if target:
-        target_path = pathlib.Path(os.path.expanduser(target))
-        if target_path.is_dir():
-            bundles = sorted(
-                target_path.glob('memman-backup-*.tar.gz'))
-            out['latest_bundle'] = str(bundles[-1]) if bundles else None
+        bundles = host_bundles(target)
+        if bundles:
+            out['latest_bundle'] = str(bundles[0])
+            out['failed_stores'] = failed_stores(
+                read_sidecar(bundles[0]).get('stores', []))
     _json_out(out)
 
 
@@ -3067,15 +3080,18 @@ def backup_restore(ctx: click.Context, bundle: str, yes: bool) -> None:
 def backup_worker(ctx: click.Context) -> None:
     """Hidden: run one backup now. The scheduler unit's ExecStart target.
 
-    Stamps backup.state with the current local minute after a successful
-    run, so `backup status` reports it as last_fired.
+    Stamps backup.state with the current local minute after a run whose
+    bundle is whole, so `backup status` reports it as last_fired. A
+    bundle that lacks a store or the queue exits 1.
     """
-    from memman.backup import run_backup
+    from memman.backup import missing_parts, run_backup
     from memman.setup.scheduler import write_backup_state
     try:
-        run_backup(ctx.obj['data_dir'])
+        missing = missing_parts(run_backup(ctx.obj['data_dir']))
     except RuntimeError as exc:
         raise click.ClickException(str(exc))
+    if missing:
+        raise click.ClickException(f'the backup lacks {missing}')
     write_backup_state(datetime.now().strftime('%Y-%m-%dT%H:%M'))
 
 

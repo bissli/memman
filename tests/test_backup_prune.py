@@ -1,9 +1,19 @@
 """Unit tests for memman.backup.prune (keep-last-N by UTC stamp).
 """
 
+import json
+import socket
 from pathlib import Path
 
+import pytest
 from memman.backup import prune
+
+
+@pytest.fixture(autouse=True)
+def _host_h1(monkeypatch):
+    """Name this host h1, the host the fake bundles carry.
+    """
+    monkeypatch.setattr(socket, 'gethostname', lambda: 'h1')
 
 
 def _touch_bundle(target: Path, stamp: str, host: str = 'h1') -> Path:
@@ -72,3 +82,35 @@ class TestPrune:
         prune(str(tmp_path), keep=0)
         assert not good.exists()
         assert bad.exists()
+
+    def test_leaves_the_bundles_of_every_other_host(self, tmp_path):
+        """Verify prune counts and removes this host's bundles alone.
+
+        Mutation: pruning across hosts, or matching the host as a name
+            prefix, so host h1 claims the bundles of host h1-b.
+        Oracle: two bundles for each of two hosts, with only the older
+            bundle of h1 expected gone.
+        """
+        old, new = '20260101T000000Z', '20260102T000000Z'
+        for host in ('h1', 'h1-b'):
+            _touch_bundle(tmp_path, old, host)
+            _touch_bundle(tmp_path, new, host)
+        removed = prune(str(tmp_path), keep=1)
+        assert removed == [str(tmp_path / f'memman-backup-h1-{old}.tar.gz')]
+        assert len(list(tmp_path.glob('memman-backup-*.tar.gz'))) == 3
+
+    @pytest.mark.parametrize(
+        'stores', [None, 5, ['a'], [{'status': 'failed'}]])
+    def test_a_malformed_sidecar_counts_as_partial(self, tmp_path, stores):
+        """Verify a sidecar of the wrong shape neither raises nor reads whole.
+
+        Mutation: trusting the shape of a sidecar, so one bad file on the
+            backup target stops every later prune.
+        Oracle: an older whole bundle that survives keep=1 beside it.
+        """
+        whole = _touch_bundle(tmp_path, '20260101T000000Z')
+        bad = _touch_bundle(tmp_path, '20260102T000000Z')
+        for bundle, listed in ((whole, []), (bad, stores)):
+            Path(f'{bundle}.manifest.json').write_text(
+                json.dumps({'queue_pending': 0, 'stores': listed}))
+        assert prune(str(tmp_path), keep=1) == []

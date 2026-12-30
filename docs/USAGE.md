@@ -678,7 +678,7 @@ memman backup run [TARGET]                          # one bundle now (TARGET or 
 memman backup schedule '<cron>' TARGET [--keep N]   # install a scheduled backup
 memman backup unschedule                            # remove the schedule and keep its settings
 memman backup list [TARGET]                         # bundles at TARGET, read from their manifests
-memman backup status                                # cron, target, keep, last run, next run, latest bundle
+memman backup status                                # schedule settings, last and next run, this host's latest bundle
 memman backup restore BUNDLE [--yes]                # rebuild stores and settings from a bundle
 ```
 
@@ -686,7 +686,9 @@ memman backup restore BUNDLE [--yes]                # rebuild stores and setting
 
 ### Schedule and bundles
 
-The cron expression has five fields (`min hour dom month dow`) and uses local time. `backup schedule` saves its settings, creates the target directory, and configures the host scheduler. Each run keeps the newest `MEMMAN_BACKUP_KEEP` bundles, default 7.
+The cron expression has five fields (`min hour dom month dow`) and uses local time. `backup schedule` saves its settings, creates the target directory, and configures the host scheduler. Each run keeps the newest `MEMMAN_BACKUP_KEEP` whole bundles, default 7, and as many partial ones. A bundle is partial when it lacks a store or the write queue, or when its manifest cannot be read. A partial bundle never pushes out a whole one.
+
+Several hosts can share one target. Each host prunes only its own bundles, found by the hostname in their names. A container needs a fixed `--hostname`, since each new random one starts a new set of bundles. The bundles of a retired hostname stay until the operator deletes them.
 
 | Scheduler  | Backup behavior                                                                                                                                                                    |
 | ---------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -694,7 +696,7 @@ The cron expression has five fields (`min hour dom month dow`) and uses local ti
 | launchd    | Uses `StartCalendarInterval`.                                                                                                                                                      |
 | Serve loop | Matches the cron expression itself and drains writes before taking a snapshot. A cron time between two passes runs at the next pass. A failed backup waits for the next cron time. |
 
-A bundle consists of a `.tar.gz` archive and an adjacent manifest that `backup list` reads. The manifest lists each store whose snapshot failed, and the other snapshots continue.
+A bundle consists of a `.tar.gz` archive and an adjacent manifest that `backup list` reads. When a store cannot be copied, the manifest marks it failed and the other snapshots continue. So is a store with a `MEMMAN_BACKEND_<store>=postgres` key whose server does not answer. `backup run` and the scheduled worker then write the bundle and exit 1, as they do when the write queue cannot be copied, and `backup status` keeps the time of the last whole run. `backup list` and `backup status` name the missing stores under `failed_stores`.
 
 The bundle copies the queue before the stores, so a restored installation keeps its pending writes. The manifest records their count as `queue_pending`. Queue UUIDs prevent restored writes from duplicating memories already captured in a store snapshot.
 
@@ -708,7 +710,7 @@ The bundle copies the queue before the stores, so a restored installation keeps 
 4. Restores each store using the `backend` in its manifest entry: a file copy for SQLite, `pg_restore` for Postgres with the DSN configured on this host.
 5. Restores `queue.db` and the active-store file.
 
-The output lists `restored`, `failed`, `pg_restore_skipped` (Postgres stores with no DSN on this host), `embed_mismatch` (stores whose fingerprint differs from this host's embedding settings), `queue_restored`, `active_store`, and `secret_keys_needed` (secret keys missing from this host's env file).
+The output lists `restored`, `failed` (stores that did not restore, and stores the bundle lacks because their snapshot failed), `pg_restore_skipped` (Postgres stores with no DSN on this host), `embed_mismatch` (stores whose fingerprint differs from this host's embedding settings), `queue_restored`, `active_store`, and `secret_keys_needed` (secret keys missing from this host's env file).
 
 ```bash
 memman backup schedule '0 3 * * *' ~/Dropbox/code/archive/

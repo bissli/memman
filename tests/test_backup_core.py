@@ -5,13 +5,14 @@ import json
 import os
 import sqlite3
 import tarfile
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 import memman.backup as backup_mod
 import pytest
 from memman import config
 from memman.backup import BACKUP_FORMAT_VERSION, build_bundle, restore
-from memman.backup import snapshot_sqlite
+from memman.backup import run_backup, snapshot_sqlite
 from memman.embed.fingerprint import Fingerprint, write_fingerprint
 from memman.queue import enqueue, queue_db, queue_db_path
 from memman.setup.scheduler import _write_env_keys
@@ -154,6 +155,56 @@ class TestBuildBundle:
         assert 'disk full' in by_name['bad']['error']
         assert Path(result['bundle']).exists()
 
+    def test_unreachable_postgres_store_is_marked_failed(
+            self, tmp_path, env_file):
+        """A store on an unreachable server gets a failed entry.
+
+        Mutation: bundling only what list_stores returns, which omits a
+            store whose server does not answer.
+        Oracle: a backend key naming the store, and a DSN on a closed port.
+        """
+        data_dir = _data_dir()
+        _seed_store(data_dir, 'local', n=1)
+        env_file('MEMMAN_BACKEND_remote', 'postgres')
+        env_file(
+            'MEMMAN_POSTGRES_DSN_remote', 'postgresql://u:hush@127.0.0.1:1/db')
+        result = build_bundle(data_dir, str(tmp_path / 'archive_pg'))
+        by_name = {e['name']: e for e in result['stores']}
+        assert by_name['local']['status'] == 'ok'
+        assert by_name['remote']['status'] == 'failed'
+        assert by_name['remote']['error']
+        assert 'hush' not in by_name['remote']['error']
+
+    def test_postgres_store_that_is_gone_gets_no_entry(
+            self, tmp_path, monkeypatch, env_file):
+        """A leftover backend key for a dropped store adds no entry.
+
+        Mutation: marking every keyed store that list_stores omits as
+            failed, so one stale key makes each bundle partial.
+        Oracle: a stub store_exists that answers False.
+        """
+        data_dir = _data_dir()
+        _seed_store(data_dir, 'local', n=1)
+        env_file('MEMMAN_BACKEND_gone', 'postgres')
+        monkeypatch.setattr(
+            backup_mod.factory, 'store_exists', lambda store, dd: False)
+        result = build_bundle(data_dir, str(tmp_path / 'archive_gone'))
+        assert [e['name'] for e in result['stores']] == ['local']
+
+    def test_another_hosts_store_gets_no_entry(self, tmp_path, monkeypatch):
+        """A store another host keeps on a shared server adds no entry.
+
+        Mutation: snapshotting every listed name, so a schema with no key
+            here resolves to SQLite and fails each run.
+        Oracle: a stub list_stores naming a store with no directory here.
+        """
+        data_dir = _data_dir()
+        _seed_store(data_dir, 'local', n=1)
+        monkeypatch.setattr(
+            backup_mod.factory, 'list_stores', lambda dd: ['local', 'other'])
+        result = build_bundle(data_dir, str(tmp_path / 'archive_other'))
+        assert [e['name'] for e in result['stores']] == ['local']
+
     def test_queue_captured_and_restored(self, tmp_path):
         """Pending queue rows are snapshotted into the bundle and restored.
 
@@ -240,6 +291,59 @@ class TestBuildBundle:
         entry = manifest['stores'][0]
         assert entry['backend'] == 'sqlite'
         assert Fingerprint.from_json(entry['embed_fingerprint']).dim == 512
+
+
+class TestRunBackup:
+    """Pruning after a run whose snapshot failed.
+    """
+
+    @pytest.mark.parametrize('failure', ['store', 'queue'])
+    def test_partial_bundles_never_push_out_whole_ones(
+            self, tmp_path, monkeypatch, env_file, failure):
+        """Verify keep whole bundles and keep partial ones survive.
+
+        Mutation: pruning by age alone, which leaves no bundle that holds
+            the failing store or queue; or pruning nothing after a failure,
+            which adds a bundle every night.
+        Oracle: thirteen one-minute-apart runs, the last ten failing, with
+            runs 0 to 2 and 10 to 12 expected left at keep=3.
+        """
+        data_dir = _data_dir()
+        _seed_store(data_dir, 'good', n=1)
+        _seed_store(data_dir, 'bad', n=1)
+        with queue_db(data_dir) as conn:
+            enqueue(conn, 'good', 'a pending write')
+        env_file('MEMMAN_BACKUP_KEEP', '3')
+        start = datetime(2026, 6, 27, 3, 0, tzinfo=timezone.utc)
+        run_no = 0
+
+        class RunClock(datetime):
+            """datetime whose now() is one minute later per run.
+            """
+
+            @classmethod
+            def now(cls, tz=None):
+                return start + timedelta(minutes=run_no)
+
+        real_copy = backup_mod._online_copy
+        broken = {'store': '/bad/', 'queue': 'queue.db'}[failure]
+
+        def copy_or_fail(src, dst):
+            if run_no >= 3 and broken in str(src):
+                raise sqlite3.DatabaseError('disk image is malformed')
+            real_copy(src, dst)
+
+        monkeypatch.setattr(backup_mod, 'datetime', RunClock)
+        monkeypatch.setattr(backup_mod, '_online_copy', copy_or_fail)
+        target = tmp_path / 'arch'
+        for run_no in range(13):
+            result = run_backup(data_dir, str(target))
+
+        left = sorted(
+            b.name.split('T')[1][:4] for b in target.glob('*.tar.gz'))
+        assert left == ['0300', '0301', '0302', '0310', '0311', '0312']
+        assert result['failed'] == (['bad'] if failure == 'store' else [])
+        assert result['queue_failed'] is (failure == 'queue')
 
 
 class TestRestore:
@@ -359,6 +463,28 @@ class TestRestore:
         assert 'alpha' in result['restored']
         assert 'beta' not in result['restored']
         assert any(f['store'] == 'beta' for f in result['failed'])
+
+    def test_names_a_store_the_bundle_lacks(self, tmp_path, monkeypatch):
+        """A store whose snapshot failed is reported at restore.
+
+        Mutation: skipping a failed manifest entry without a word.
+        Oracle: the store name and error text recorded at bundle time.
+        """
+        data_dir = _data_dir()
+        _seed_store(data_dir, 'alpha', n=1)
+        _seed_store(data_dir, 'beta', n=1)
+        real = backup_mod.snapshot_sqlite
+
+        def flaky(store, dd, dst):
+            if store == 'beta':
+                raise RuntimeError('disk full')
+            real(store, dd, dst)
+
+        monkeypatch.setattr(backup_mod, 'snapshot_sqlite', flaky)
+        bundle = build_bundle(data_dir, str(tmp_path / 'archive_fs'))['bundle']
+        result = restore(bundle, str(tmp_path / 'fresh_fs'))
+        assert result['restored'] == ['alpha']
+        assert result['failed'] == [{'store': 'beta', 'error': 'disk full'}]
 
     def test_reports_embed_mismatch(self, tmp_path, env_file):
         """A store whose fingerprint differs from the host embed model is flagged.

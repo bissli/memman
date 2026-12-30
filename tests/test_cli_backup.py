@@ -2,6 +2,8 @@
 """
 
 import json
+import logging
+import socket
 import tarfile
 from datetime import datetime
 from pathlib import Path
@@ -16,6 +18,17 @@ from memman.setup import scheduler as sched
 from memman.store.db import write_active
 from memman.store.sqlite import open_sqlite_backend
 from tests.conftest import invoke, make_insight
+
+_WHOLE = {'failed': [], 'queue_failed': False}
+
+
+def _break(data_dir: str, part: str) -> None:
+    """Make the snapshot of one store, or of the queue, fail.
+    """
+    if part == 'store':
+        (Path(data_dir) / 'data' / 'empty').mkdir()
+    else:
+        (Path(data_dir) / 'queue.db').write_text('not a database' * 100)
 
 
 def _seed_store(data_dir: str, store: str = 'default') -> None:
@@ -77,6 +90,25 @@ class TestBackupList:
         out = json.loads(result.output)
         assert len(out['backups']) == 1
         assert out['backups'][0]['stores'] == ['default']
+        assert out['backups'][0]['failed_stores'] == []
+
+    def test_names_the_failed_stores(self, mm_runner, tmp_path):
+        """Verify list names a store whose snapshot failed.
+
+        Mutation: listing a failed store among `stores` with no sign that
+            the bundle lacks it.
+        Oracle: an empty store directory, which has no database to copy.
+        """
+        _, data_dir = mm_runner
+        _seed_store(data_dir)
+        _break(data_dir, 'store')
+        target = tmp_path / 'arch'
+        run = invoke(mm_runner, ['backup', 'run', str(target)])
+        assert run.exit_code == 1
+        assert json.loads(run.stdout)['failed'] == ['empty']
+        result = invoke(mm_runner, ['backup', 'list', str(target)])
+        out = json.loads(result.output)
+        assert out['backups'][0]['failed_stores'] == ['empty']
 
 
 class TestBackupStatus:
@@ -99,6 +131,31 @@ class TestBackupStatus:
             assert key in out
         assert out['scheduler'] == 'serve'
 
+    def test_latest_bundle_is_this_hosts(
+            self, mm_runner, tmp_path, monkeypatch, env_file):
+        """Verify status reads the newest bundle of this host alone.
+
+        Mutation: taking the last name at the target, whose host sorts
+            after this one; or leaving out the stores that bundle lacks.
+        Oracle: bundles stamped by hand for hosts a and a-b.
+        """
+        monkeypatch.setattr(socket, 'gethostname', lambda: 'a')
+        env_file('MEMMAN_BACKUP_TARGET', str(tmp_path))
+        failed = {
+            'queue_pending': 0,
+            'stores': [{'name': 's1', 'status': 'failed', 'error': 'x'}]}
+        for name in ('a-20260101T000000Z', 'a-20260102T000000Z',
+                     'a-b-20260103T000000Z'):
+            bundle = tmp_path / f'memman-backup-{name}.tar.gz'
+            bundle.write_text('x')
+            Path(f'{bundle}.manifest.json').write_text(json.dumps(
+                failed if name.startswith('a-20260102') else {'stores': []}))
+        result = invoke(mm_runner, ['backup', 'status'])
+        out = json.loads(result.output)
+        assert out['latest_bundle'] == str(
+            tmp_path / 'memman-backup-a-20260102T000000Z.tar.gz')
+        assert out['failed_stores'] == ['s1']
+
 
 class TestBackupWorker:
     """The native-timer worker records its last successful fire.
@@ -112,7 +169,8 @@ class TestBackupWorker:
             last_fired null on every systemd and launchd host.
         Oracle: the minute keys read from the clock either side of the run.
         """
-        monkeypatch.setattr(backup_mod, 'run_backup', lambda data_dir: None)
+        monkeypatch.setattr(
+            backup_mod, 'run_backup', lambda data_dir: _WHOLE)
         before = datetime.now().strftime('%Y-%m-%dT%H:%M')
         result = invoke(mm_runner, ['backup', 'worker'])
         after = datetime.now().strftime('%Y-%m-%dT%H:%M')
@@ -134,6 +192,27 @@ class TestBackupWorker:
         result = invoke(mm_runner, ['backup', 'worker'])
         assert result.exit_code != 0
         assert sched.read_backup_state() is None
+
+    @pytest.mark.parametrize(
+        ('part', 'named'), [('store', 'empty'), ('queue', 'queue.db')])
+    def test_partial_bundle_fails_the_run(
+            self, mm_runner, fake_home, tmp_path, env_file, part, named):
+        """Verify the worker exits nonzero when the bundle lacks a part.
+
+        Mutation: exiting 0 and stamping backup.state after a snapshot
+            failure, so no unit or status report shows it.
+        Oracle: a store directory with no database, and a queue.db that is
+            not a database.
+        """
+        _, data_dir = mm_runner
+        _seed_store(data_dir)
+        _break(data_dir, part)
+        env_file('MEMMAN_BACKUP_TARGET', str(tmp_path / 'arch'))
+        result = invoke(mm_runner, ['backup', 'worker'])
+        assert result.exit_code == 1
+        assert named in result.output
+        assert sched.read_backup_state() is None
+        assert len(list((tmp_path / 'arch').glob('*.tar.gz'))) == 1
 
 
 class TestBackupSchedule:
@@ -273,8 +352,12 @@ class TestMaybeFireBackup:
         monkeypatch.setenv('MEMMAN_SCHEDULER_KIND', 'serve')
         env_file('MEMMAN_BACKUP_CRON', '* * * * *')
         calls: list = []
-        monkeypatch.setattr(
-            backup_mod, 'run_backup', calls.append)
+
+        def _record_backup(target_dir):
+            calls.append(target_dir)
+            return _WHOLE
+
+        monkeypatch.setattr(backup_mod, 'run_backup', _record_backup)
         now = datetime(2026, 6, 27, 3, 0, 0)
         _maybe_fire_backup(data_dir, now)
         _maybe_fire_backup(data_dir, now)
@@ -292,8 +375,12 @@ class TestMaybeFireBackup:
         monkeypatch.setenv('MEMMAN_SCHEDULER_KIND', 'serve')
         env_file('MEMMAN_BACKUP_CRON', '* * * * *')
         order: list = []
-        monkeypatch.setattr(
-            backup_mod, 'run_backup', lambda dd: order.append('backup'))
+
+        def _record_backup(target_dir):
+            order.append('backup')
+            return _WHOLE
+
+        monkeypatch.setattr(backup_mod, 'run_backup', _record_backup)
         _maybe_fire_backup(
             data_dir, datetime(2026, 6, 27, 3, 0, 0),
             settle=lambda: order.append('settle'))
@@ -355,6 +442,7 @@ class TestMaybeFireBackup:
             calls.append(target_dir)
             if fails:
                 raise OSError('target is gone')
+            return _WHOLE
 
         monkeypatch.setattr(cli_mod, 'datetime', ScriptedClock)
         monkeypatch.setattr(
@@ -366,3 +454,26 @@ class TestMaybeFireBackup:
         assert result.exit_code == 0, result.output
         assert clock == []
         assert len(calls) == expected
+
+    def test_partial_bundle_is_an_error_and_leaves_the_minute_unstamped(
+            self, mm_runner, fake_home, monkeypatch, env_file, caplog):
+        """Verify serve reports a bundle that lacks a store.
+
+        Mutation: stamping backup.state after a partial bundle, so status
+            reports a good run.
+        Oracle: a stub result naming store s1, one ERROR record naming it,
+            and no stamp.
+        """
+        _, data_dir = mm_runner
+        monkeypatch.setenv('MEMMAN_SCHEDULER_KIND', 'serve')
+        env_file('MEMMAN_BACKUP_CRON', '* * * * *')
+        monkeypatch.setattr(
+            backup_mod, 'run_backup',
+            lambda dd: {'failed': ['s1'], 'queue_failed': False})
+        _maybe_fire_backup(data_dir, datetime(2026, 6, 27, 3, 0, 0))
+        errors = [
+            r.getMessage() for r in caplog.records
+            if r.levelno == logging.ERROR]
+        assert len(errors) == 1
+        assert 's1' in errors[0]
+        assert sched.read_backup_state() is None

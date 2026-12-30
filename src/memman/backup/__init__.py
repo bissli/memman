@@ -34,7 +34,8 @@ from memman import config
 from memman.embed.fingerprint import Fingerprint, stored_fingerprint
 from memman.setup.scheduler import _write_env_keys
 from memman.store import factory
-from memman.store.db import read_active, store_dir, write_active
+from memman.store.db import list_local_store_dirs, read_active, store_dir
+from memman.store.db import write_active
 
 logger = logging.getLogger('memman')
 
@@ -49,8 +50,6 @@ MANIFEST_NAME = 'manifest.json'
 ENV_NONSECRET_NAME = 'env.nonsecret'
 BUNDLE_PREFIX = 'memman-backup'
 INCOMING_DIRNAME = '.memman-incoming'
-
-_STAMP_RE = re.compile(r'(\d{8}T\d{6}Z)\.tar\.gz$')
 
 # Env keys describing THIS host's backup schedule (not portable config);
 # excluded from the bundle so a restore onto another host never silently
@@ -133,7 +132,9 @@ def build_bundle(data_dir: str, target: str) -> dict[str, Any]:
 
     Each store is snapshotted in isolation: a store whose snapshot
     raises is recorded with `status='failed'` in the manifest and
-    never aborts the whole bundle. The bundle is staged under
+    never aborts the whole bundle. So is a store that a
+    `MEMMAN_BACKEND_<store>=postgres` key names when its server cannot
+    be asked whether the store exists. The bundle is staged under
     `<target>/.memman-incoming/` and atomically published; a sidecar
     `<bundle>.manifest.json` is written alongside for cheap listing.
 
@@ -148,7 +149,8 @@ def build_bundle(data_dir: str, target: str) -> dict[str, Any]:
     -------
     dict[str, Any]
         `bundle` and `manifest` paths, per-store manifest entries under
-        `stores`, and the `active_store`.
+        `stores`, `queue_pending` (None when `queue.db` could not be
+        copied), and the `active_store`.
     """
     target_path = Path(os.path.expanduser(target))
     target_path.mkdir(parents=True, exist_ok=True)
@@ -198,11 +200,19 @@ def build_bundle(data_dir: str, target: str) -> dict[str, Any]:
                 queue_pending = None
                 logger.warning('backup: queue.db snapshot failed: %s', exc)
 
+        env_values = config.parse_env_file(config.env_file_path(data_dir))
+        backend_prefix = config.BACKEND_FOR('')
+        local = set(list_local_store_dirs(data_dir))
+        # `list_stores` leaves out a store whose server does not answer,
+        # and includes the stores other hosts keep on a shared server.
+        keyed = {
+            key[len(backend_prefix):] for key, value in env_values.items()
+            if key.startswith(backend_prefix) and value.lower() == 'postgres'
+            }
         stores_meta: list[dict[str, Any]] = []
-        for store in factory.list_stores(data_dir):
+        for store in sorted(keyed.union(factory.list_stores(data_dir))):
             backend_kind = factory.resolve_store_backend(store, data_dir)
             store_out = staging / 'stores' / store
-            store_out.mkdir(parents=True, exist_ok=True)
             entry: dict[str, Any] = {
                 'name': store,
                 'backend': backend_kind,
@@ -210,6 +220,10 @@ def build_bundle(data_dir: str, target: str) -> dict[str, Any]:
                 'status': 'ok',
                 }
             try:
+                if store not in local and not factory.store_exists(
+                        store, data_dir):
+                    continue
+                store_out.mkdir(parents=True, exist_ok=True)
                 if backend_kind == 'postgres':
                     if shutil.which('pg_dump') is None:
                         raise RuntimeError('pg_dump not found on PATH')
@@ -243,8 +257,7 @@ def build_bundle(data_dir: str, target: str) -> dict[str, Any]:
 
         nonsecret = {
             k: v
-            for k, v in config.parse_env_file(
-                config.env_file_path(data_dir)).items()
+            for k, v in env_values.items()
             if not is_secret(k) and k not in _HOST_LOCAL_KEYS
             }
         manifest = {
@@ -282,6 +295,7 @@ def build_bundle(data_dir: str, target: str) -> dict[str, Any]:
             'bundle': str(final_tar),
             'manifest': str(sidecar),
             'stores': stores_meta,
+            'queue_pending': queue_pending,
             'active_store': active,
             }
     finally:
@@ -293,41 +307,94 @@ def build_bundle(data_dir: str, target: str) -> dict[str, Any]:
                 pass
 
 
-def prune(target: str, keep: int) -> list[str]:
-    """Delete bundles beyond the newest `keep`, by UTC stamp in the name.
+def host_bundles(target: str) -> list[Path]:
+    """This host's bundles at `target`, newest first.
 
-    Names without a parseable `YYYYMMDDTHHMMSSZ` stamp are skipped;
-    each bundle's sidecar manifest is removed with it.
+    Parameters
+    ----------
+    target : str
+        Directory holding the bundles; `~` expands.
+
+    Returns
+    -------
+    list[Path]
+        Bundles named `memman-backup-<hostname>-<YYYYMMDDTHHMMSSZ>`
+        exactly, so host `a` never gets the bundles of host `a-b`.
+        Empty when `target` is not a directory.
+    """
+    target_path = Path(os.path.expanduser(target))
+    if not target_path.is_dir():
+        return []
+    host = re.escape(socket.gethostname())
+    name_re = re.compile(rf'{BUNDLE_PREFIX}-{host}-\d{{8}}T\d{{6}}Z\.tar\.gz')
+    return sorted(
+        (p for p in target_path.iterdir() if name_re.fullmatch(p.name)),
+        reverse=True)
+
+
+def read_sidecar(bundle: Path) -> dict[str, Any]:
+    """The manifest beside `bundle`, or {} when it is missing or malformed.
+    """
+    sidecar = bundle.with_name(f'{bundle.name}.manifest.json')
+    try:
+        manifest = json.loads(sidecar.read_text())
+    except (OSError, ValueError):
+        return {}
+    stores = manifest.get('stores') if isinstance(manifest, dict) else None
+    if not isinstance(stores, list) or not all(
+            isinstance(s, dict) and 'name' in s for s in stores):
+        return {}
+    return manifest
+
+
+def failed_stores(stores: list[dict[str, Any]]) -> list[str]:
+    """Names in a manifest's `stores` list whose snapshot failed.
+    """
+    return [s['name'] for s in stores if s.get('status') == 'failed']
+
+
+def missing_parts(result: dict[str, Any]) -> str | None:
+    """What the bundle of a `run_backup` result lacks, or None when whole.
+    """
+    parts = [f'store {name}' for name in result['failed']]
+    if result['queue_failed']:
+        parts.append(QUEUE_FILENAME)
+    return ', '.join(parts) or None
+
+
+def prune(target: str, keep: int) -> list[str]:
+    """Delete this host's bundles beyond the newest `keep` of each kind.
+
+    A bundle is partial when its sidecar names a failed store, records
+    no queue count, or cannot be read. Every other bundle is whole.
+    The two kinds are counted apart, so a partial bundle never removes
+    a whole one. Each bundle's sidecar is removed with it.
 
     Parameters
     ----------
     target : str
         Directory holding the bundles; `~` expands.
     keep : int
-        Number of newest bundles to retain; a negative value counts as 0.
+        Number of newest whole bundles, and of newest partial ones, to
+        retain. A negative value counts as 0.
 
     Returns
     -------
     list[str]
         The removed bundle paths.
     """
-    target_path = Path(os.path.expanduser(target))
-    if not target_path.is_dir():
-        return []
-    dated: list[tuple[datetime, Path]] = []
-    for bundle in target_path.glob(f'{BUNDLE_PREFIX}-*.tar.gz'):
-        match = _STAMP_RE.search(bundle.name)
-        if not match:
-            continue
-        try:
-            ts = datetime.strptime(match.group(1), '%Y%m%dT%H%M%SZ')
-        except ValueError:
-            continue
-        dated.append((ts, bundle))
-    dated.sort(key=lambda item: item[0], reverse=True)
+    whole: list[Path] = []
+    partial: list[Path] = []
+    for bundle in host_bundles(target):
+        manifest = read_sidecar(bundle)
+        is_partial = (
+            manifest.get('queue_pending') is None
+            or failed_stores(manifest.get('stores', [])))
+        (partial if is_partial else whole).append(bundle)
 
+    keep = max(keep, 0)
     removed: list[str] = []
-    for _ts, bundle in dated[max(keep, 0):]:
+    for bundle in whole[keep:] + partial[keep:]:
         try:
             bundle.unlink()
         except OSError:
@@ -355,7 +422,9 @@ def run_backup(data_dir: str, target: str | None = None) -> dict[str, Any]:
     Returns
     -------
     dict[str, Any]
-        `build_bundle`'s result plus `pruned`, the removed paths.
+        `build_bundle`'s result plus `failed`, the names of the stores
+        whose snapshot failed; `queue_failed`, True when `queue.db`
+        could not be copied; and `pruned`, the removed paths.
 
     Raises
     ------
@@ -368,6 +437,8 @@ def run_backup(data_dir: str, target: str | None = None) -> dict[str, Any]:
             'no backup target configured; set MEMMAN_BACKUP_TARGET'
             " via 'memman backup schedule' or pass a target")
     result = build_bundle(data_dir, target)
+    result['failed'] = failed_stores(result['stores'])
+    result['queue_failed'] = result['queue_pending'] is None
     keep_raw = config.get(config.BACKUP_KEEP)
     try:
         keep = int(keep_raw) if keep_raw else 7
@@ -400,7 +471,8 @@ def restore(bundle_path: str, data_dir: str) -> dict[str, Any]:
     dict[str, Any]
         Keys `restored`, `failed`, `pg_restore_skipped`,
         `embed_mismatch`, `queue_restored`, `active_store` and
-        `secret_keys_needed`.
+        `secret_keys_needed`. `failed` also names each store the bundle
+        lacks because its snapshot failed.
 
     Raises
     ------
@@ -435,9 +507,10 @@ def restore(bundle_path: str, data_dir: str) -> dict[str, Any]:
         failed: list[dict[str, Any]] = []
         embed_mismatch: list[str] = []
         for entry in manifest.get('stores', []):
-            if entry.get('status') == 'failed':
-                continue
             name = entry['name']
+            if entry.get('status') == 'failed':
+                failed.append({'store': name, 'error': entry.get('error')})
+                continue
             src = extract_root / 'stores' / name
             try:
                 if entry.get('backend') == 'postgres':
