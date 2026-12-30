@@ -97,6 +97,37 @@ def snapshot_sqlite(store: str, data_dir: str, dst_db_path: Path) -> None:
         os.path.join(store_dir(data_dir, store), DB_FILENAME), dst_db_path)
 
 
+def _run_pg_tool(tool: str, dsn: str, args: list[str]) -> None:
+    """Run `pg_dump` or `pg_restore` on dsn, keeping dsn out of any error.
+
+    Parameters
+    ----------
+    tool : str
+        `pg_dump` or `pg_restore`.
+    dsn : str
+        Postgres connection string.
+    args : list[str]
+        Arguments after `-d <dsn>`.
+
+    Raises
+    ------
+    RuntimeError
+        The tool exits nonzero, with its stderr as the reason. Or the
+        DSN does not parse, and the tool never runs, since libpq can
+        quote part of the password back.
+    """
+    from memman.store.postgres import _dsn_parses
+    if not _dsn_parses(dsn):
+        raise RuntimeError(
+            f'{tool} did not run: the DSN does not parse;'
+            ' percent-encode any @, / or % in a URI password')
+    # `check=True` would raise an error whose text holds the DSN.
+    done = subprocess.run(
+        [tool, '-d', dsn, *args], capture_output=True, text=True)
+    if done.returncode != 0:
+        raise RuntimeError(f'{tool} failed: {done.stderr.strip()}')
+
+
 def snapshot_postgres(store: str, dsn: str, dst_dump_path: Path) -> None:
     """Dump `store_<store>` to `dst_dump_path` with `pg_dump -Fc`.
 
@@ -115,16 +146,11 @@ def snapshot_postgres(store: str, dsn: str, dst_dump_path: Path) -> None:
     Raises
     ------
     RuntimeError
-        When `pg_dump` fails.
+        When `pg_dump` fails or the DSN does not parse.
     """
-    schema = f'store_{store}'
-    cmd = ['pg_dump', '-Fc', '-d', dsn, '-n', schema,
-           '-f', str(dst_dump_path)]
-    try:
-        subprocess.run(cmd, check=True, capture_output=True, text=True)
-    except subprocess.CalledProcessError as exc:
-        raise RuntimeError(
-            f'pg_dump failed for {schema}: {exc.stderr.strip()}') from exc
+    _run_pg_tool(
+        'pg_dump', dsn,
+        ['-Fc', '-n', f'store_{store}', '-f', str(dst_dump_path)])
 
 
 def build_bundle(data_dir: str, target: str) -> dict[str, Any]:
@@ -518,10 +544,9 @@ def restore(bundle_path: str, data_dir: str) -> dict[str, Any]:
                     if not dsn or shutil.which('pg_restore') is None:
                         pg_skipped.append(name)
                         continue
-                    cmd = ['pg_restore', '--clean', '--if-exists',
-                           '-d', dsn, str(src / DUMP_FILENAME)]
-                    subprocess.run(
-                        cmd, check=True, capture_output=True, text=True)
+                    _run_pg_tool(
+                        'pg_restore', dsn,
+                        ['--clean', '--if-exists', str(src / DUMP_FILENAME)])
                 else:
                     dst_dir = Path(store_dir(data_dir, name))
                     dst_dir.mkdir(parents=True, exist_ok=True)
@@ -534,11 +559,8 @@ def restore(bundle_path: str, data_dir: str) -> dict[str, Any]:
                     for side in (
                             DB_FILENAME + '-wal', DB_FILENAME + '-shm'):
                         (dst_dir / side).unlink(missing_ok=True)
-            except (OSError, subprocess.CalledProcessError) as exc:
-                stderr = (getattr(exc, 'stderr', '') or '').strip()
-                failed.append({
-                    'store': name,
-                    'error': f'{exc}{f": {stderr}" if stderr else ""}'})
+            except (OSError, ImportError, RuntimeError) as exc:
+                failed.append({'store': name, 'error': str(exc)})
                 logger.warning('restore: store %r failed: %s', name, exc)
                 continue
             restored.append(name)

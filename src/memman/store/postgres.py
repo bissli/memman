@@ -188,8 +188,9 @@ def _dsn_parses(dsn: str) -> bool:
     Returns
     -------
     bool
-        False on a libpq parse error, a URI with a second `@` before
-        its `?`, or a port other than digits, commas, spaces and `+`.
+        False on a libpq parse error, a URI with an `@` between its
+        userinfo and its query, or a port other than digits, commas,
+        spaces and `+`.
         The last two come from an unencoded `@` or `/` in a URI
         password. libpq quotes the offending text back, and it can hold
         part of the password, so a caller reports False without any
@@ -201,8 +202,10 @@ def _dsn_parses(dsn: str) -> bool:
         params = conninfo_to_dict(dsn)
     except ProgrammingError:
         return False
-    if (dsn.startswith(('postgresql://', 'postgres://'))
-            and dsn.split('?', 1)[0].count('@') > 1):
+    # libpq ends the userinfo at the first `@`, so a `?` before it is
+    # part of the password and starts no query.
+    after_userinfo = re.sub(r'^postgres(?:ql)?://(?:[^/@]*@)?', '', dsn)
+    if after_userinfo != dsn and '@' in after_userinfo.split('?', 1)[0]:
         return False
     return re.fullmatch(r'[\d,\s+]*', params.get('port', '')) is not None
 

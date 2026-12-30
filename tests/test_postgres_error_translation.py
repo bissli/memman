@@ -24,6 +24,7 @@ MALFORMED_DSNS = [
     'postgresql://u:SECRET%zz@127.0.0.1:1/nodb',
     'postgresql://u:SE@SECRET@127.0.0.1:1/nodb',
     'postgresql://u:Ab@SECRET/pW@127.0.0.1:1/nodb',
+    'postgresql://u:HU?SH@SECRET@127.0.0.1:1/nodb',
     'host=127.0.0.1 port=SECRET',
     ]
 
@@ -188,6 +189,7 @@ def test_migrate_preflight_withholds_a_malformed_dsn_password(dsn):
     'postgresql://u:pw@[::1]:5432/db',
     'postgresql://u%40corp:pw@h/db',
     'postgresql://u:pw@h/db?options=-c%20x@y',
+    'postgresql://u:p?w@h/db',
     'postgresql:///db?host=/var/run/postgresql',
     "host=a,b port=' 5432,+5433' password=p@s@s",
     ])

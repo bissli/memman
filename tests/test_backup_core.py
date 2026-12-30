@@ -39,6 +39,17 @@ def _seed_store(data_dir: str, store: str = 'default', n: int = 3) -> None:
     write_active(data_dir, store)
 
 
+def _stub_tool(tmp_path, monkeypatch, name, body):
+    """Put a shell script called `name` first on PATH.
+    """
+    bin_dir = tmp_path / 'bin'
+    bin_dir.mkdir()
+    tool = bin_dir / name
+    tool.write_text(f'#!/bin/sh\n{body}\n')
+    tool.chmod(0o755)
+    monkeypatch.setenv('PATH', f'{bin_dir}{os.pathsep}{os.environ["PATH"]}')
+
+
 class TestSnapshotSqlite:
     """Online sqlite snapshot fidelity.
     """
@@ -174,6 +185,32 @@ class TestBuildBundle:
         assert by_name['remote']['status'] == 'failed'
         assert by_name['remote']['error']
         assert 'hush' not in by_name['remote']['error']
+
+    def test_dump_error_withholds_the_dsn_password(
+            self, tmp_path, monkeypatch, env_file, caplog):
+        """A pg_dump that quotes the DSN back leaks none of it.
+
+        Mutation: running pg_dump on a DSN with an unencoded `@` in its
+            password, whose stderr names part of the password as a host.
+        Oracle: a stub pg_dump that prints its arguments; no part of the
+            password in the entry, the bundle's manifest or the log.
+        """
+        pytest.importorskip('psycopg')
+        data_dir = _data_dir()
+        _seed_store(data_dir, 'remote', n=1)
+        env_file('MEMMAN_BACKEND_remote', 'postgres')
+        env_file(
+            'MEMMAN_POSTGRES_DSN_remote',
+            'postgresql://u:HUSH@SECRET@127.0.0.1:1/db')
+        _stub_tool(tmp_path, monkeypatch, 'pg_dump', 'echo "$@" >&2; exit 1')
+        result = build_bundle(data_dir, str(tmp_path / 'archive_pw'))
+        with tarfile.open(result['bundle'], 'r:gz') as tar:
+            manifest = tar.extractfile('./manifest.json').read().decode()
+        entry = {e['name']: e for e in result['stores']}['remote']
+        assert entry['status'] == 'failed'
+        for text in (entry['error'], manifest, caplog.text):
+            assert 'HUSH' not in text
+            assert 'SECRET' not in text
 
     def test_postgres_store_that_is_gone_gets_no_entry(
             self, tmp_path, monkeypatch, env_file):
@@ -494,6 +531,44 @@ class TestRestore:
         assert 'alpha' in result['restored']
         assert 'beta' not in result['restored']
         assert any(f['store'] == 'beta' for f in result['failed'])
+
+    @pytest.mark.parametrize(('dsn', 'body', 'reported'), [
+        ('postgresql://u:SECRET@127.0.0.1:1/db',
+         'echo "relation is locked" >&2; exit 1', 'relation is locked'),
+        ('postgresql://u:HUSH@SECRET@127.0.0.1:1/db',
+         'echo "$@" >&2; exit 1', 'the DSN does not parse'),
+        ], ids=['tool fails', 'malformed dsn'])
+    def test_restore_error_withholds_the_dsn_password(
+            self, tmp_path, monkeypatch, caplog, dsn, body, reported):
+        """A failed pg_restore reports its reason and no part of the DSN.
+
+        Mutation: formatting the CalledProcessError, whose text holds the
+            whole command line, into the entry or the log; dropping
+            pg_restore's stderr; or running it on a DSN it quotes back.
+        Oracle: a stub pg_restore with a known stderr, and a DSN whose
+            password is a marker word.
+        """
+        pytest.importorskip('psycopg')
+        source = tmp_path / 'source'
+        source.mkdir()
+        (source / 'manifest.json').write_text(json.dumps({
+            'format_version': BACKUP_FORMAT_VERSION,
+            'stores': [{'name': 'remote', 'backend': 'postgres',
+                        'status': 'ok'}],
+            }))
+        bundle = tmp_path / 'bundle.tar.gz'
+        with tarfile.open(bundle, 'w:gz') as tar:
+            tar.add(source, arcname='.')
+        fresh = str(tmp_path / 'fresh_pw')
+        _write_env_keys({'MEMMAN_POSTGRES_DSN_remote': dsn}, data_dir=fresh)
+        _stub_tool(tmp_path, monkeypatch, 'pg_restore', body)
+        result = restore(str(bundle), fresh)
+        assert result['restored'] == []
+        [failure] = result['failed']
+        assert reported in failure['error']
+        for text in (failure['error'], caplog.text):
+            assert 'HUSH' not in text
+            assert 'SECRET' not in text
 
     def test_names_a_store_the_bundle_lacks(self, tmp_path, monkeypatch):
         """A store whose snapshot failed is reported at restore.
