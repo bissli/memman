@@ -1225,8 +1225,9 @@ def scheduler_drain(ctx: click.Context, limit: int,
 
 def _maybe_fire_backup(
         data_dir: str, now: datetime,
-        settle: Callable[[], None] | None = None) -> None:
-    """Run a backup in-process when the cron matches this minute.
+        settle: Callable[[], None] | None = None,
+        last_check: datetime | None = None) -> None:
+    """Run one backup in-process when a cron time came since the last check.
 
     Serve mode only. On systemd/launchd hosts the native backup timer
     owns scheduled backups, so this defers to it and cannot double
@@ -1237,10 +1238,13 @@ def _maybe_fire_backup(
     data_dir : str
         Base data directory to back up.
     now : datetime
-        Current time; the cron is matched against its minute.
+        Current local time. Its minute is the last one tested.
     settle : Callable[[], None], optional
         Drains the queue to empty before the backup, so the snapshot
         captures a settled store.
+    last_check : datetime, optional
+        `now` of the previous call. The minutes after its minute are
+        tested, however many match. None tests the minute of `now` alone.
     """
     from memman.setup.scheduler import SCHEDULER_KIND_SERVE, detect_scheduler
     from memman.setup.scheduler import read_backup_state, write_backup_state
@@ -1253,7 +1257,14 @@ def _maybe_fire_backup(
     if not cron:
         return
     from memman.backup.cron import cron_matches
-    if not cron_matches(cron, now):
+    this_minute = now.replace(second=0, microsecond=0)
+    minute_cnt = 1
+    if last_check is not None:
+        last_minute = last_check.replace(second=0, microsecond=0)
+        minute_cnt = (this_minute - last_minute) // timedelta(minutes=1)
+    if not any(
+            cron_matches(cron, this_minute - timedelta(minutes=back))
+            for back in range(minute_cnt)):
         return
     minute_key = now.strftime('%Y-%m-%dT%H:%M')
     if read_backup_state() == minute_key:
@@ -1266,15 +1277,13 @@ def _maybe_fire_backup(
     # - No `drain.lock` is taken: the snapshot is online, and the bundle
     #   includes `queue.db`, so pending writes are preserved without
     #   `settle`.
-    # - `backup.state` is stamped only after a successful run, so a
-    #   transient failure retries on the next iteration.
     # - `build_bundle` is local-disk-bound and cloud sync of the target
     #   is async, so the run stays inline.
     try:
         run_backup(data_dir)
         write_backup_state(minute_key)
     except Exception as exc:
-        logger.warning('scheduler serve: backup failed: %s', exc)
+        logger.error('scheduler serve: backup failed: %s', exc)
 
 
 @scheduler.command('serve')
@@ -1356,6 +1365,7 @@ def scheduler_serve(ctx: click.Context, interval: int | None,
                 if not drained or drained.get('claimed', 0) == 0:
                     return
 
+        last_check = None
         while True:
             config.reset_file_cache()
             if read_state() == STATE_STOPPED:
@@ -1364,8 +1374,11 @@ def scheduler_serve(ctx: click.Context, interval: int | None,
             result = _drain_queue(
                 ctx, limit=100, timeout=per_drain_timeout,
                 stores_filter='', verbose=False)
+            now = datetime.now()
             _maybe_fire_backup(
-                data_dir_val, datetime.now(), settle=_settle_queue)
+                data_dir_val, now, settle=_settle_queue,
+                last_check=last_check)
+            last_check = now
             if _stop_requested() or once:
                 break
             if interval > 0:

@@ -7,6 +7,8 @@ from datetime import datetime
 from pathlib import Path
 
 import memman.backup as backup_mod
+import memman.cli as cli_mod
+import pytest
 from memman import config
 from memman.cli import _maybe_fire_backup, cli, list_claude_permissions
 from memman.embed.fingerprint import Fingerprint, write_fingerprint
@@ -311,3 +313,56 @@ class TestMaybeFireBackup:
             backup_mod, 'run_backup', calls.append)
         _maybe_fire_backup(data_dir, datetime(2026, 6, 27, 3, 0, 0))
         assert calls == []
+
+    @pytest.mark.parametrize(
+        ('cron', 'pass_times', 'fails', 'expected'), [
+            ('0 3 * * *', ['02:58:20', '03:03:27', '03:08:31'], False, 1),
+            ('0 3 * * *', ['02:58:20', '03:03:27', '03:08:31'], True, 1),
+            ('0 3 * * *', ['02:59:20', '03:03:27'], False, 1),
+            ('0 3 * * *', ['02:59:50', '03:00:10'], False, 1),
+            ('0 3 * * *', ['03:00:10', '03:00:50'], True, 1),
+            ('* * * * *', ['02:58:20', '03:03:27', '03:08:31'], False, 3),
+            ])
+    def test_serve_runs_one_backup_per_cron_time_between_passes(
+            self, mm_runner, fake_home, monkeypatch, env_file, cron,
+            pass_times, fails, expected):
+        """Verify serve runs a cron time that falls between two passes, once.
+
+        Mutation: testing the cron against the current minute alone, which
+            misses 03:00; dropping either end of the window; retrying a
+            failed backup on the next pass; or running one backup per missed
+            minute.
+        Oracle: a call count per clock script, worked out by hand.
+        """
+        _, data_dir = mm_runner
+        monkeypatch.setenv('MEMMAN_SCHEDULER_KIND', 'serve')
+        env_file('MEMMAN_BACKUP_CRON', cron)
+        clock = [
+            datetime.fromisoformat(f'2026-06-27T{at}') for at in pass_times]
+
+        class ScriptedClock(datetime):
+            """datetime whose now() steps through the pass times."""
+
+            @classmethod
+            def now(cls, tz=None):
+                if len(clock) == 1:
+                    cli_mod._request_stop()
+                return clock.pop(0)
+
+        calls: list = []
+
+        def _record_backup(target_dir):
+            calls.append(target_dir)
+            if fails:
+                raise OSError('target is gone')
+
+        monkeypatch.setattr(cli_mod, 'datetime', ScriptedClock)
+        monkeypatch.setattr(
+            cli_mod, '_drain_queue', lambda *args, **kwargs: {'claimed': 0})
+        monkeypatch.setattr(backup_mod, 'run_backup', _record_backup)
+
+        result = invoke(mm_runner, ['scheduler', 'serve', '--interval', '0'])
+
+        assert result.exit_code == 0, result.output
+        assert clock == []
+        assert len(calls) == expected

@@ -688,11 +688,11 @@ memman backup restore BUNDLE [--yes]                # rebuild stores and setting
 
 The cron expression has five fields (`min hour dom month dow`) and uses local time. `backup schedule` saves its settings, creates the target directory, and configures the host scheduler. Each run keeps the newest `MEMMAN_BACKUP_KEEP` bundles, default 7.
 
-| Scheduler  | Backup behavior                                                                                                                                                    |
-| ---------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| systemd    | A persistent timer runs a backup missed while the host was asleep. Restricting both day-of-month and day-of-week means AND, where cron means OR, and memman warns. |
-| launchd    | Uses `StartCalendarInterval`.                                                                                                                                      |
-| Serve loop | Matches the cron expression itself and drains writes before taking a snapshot.                                                                                     |
+| Scheduler  | Backup behavior                                                                                                                                                                    |
+| ---------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| systemd    | A persistent timer runs a backup missed while the host was asleep. Restricting both day-of-month and day-of-week means AND, where cron means OR, and memman warns.                 |
+| launchd    | Uses `StartCalendarInterval`.                                                                                                                                                      |
+| Serve loop | Matches the cron expression itself and drains writes before taking a snapshot. A cron time between two passes runs at the next pass. A failed backup waits for the next cron time. |
 
 A bundle consists of a `.tar.gz` archive and an adjacent manifest that `backup list` reads. The manifest lists each store whose snapshot failed, and the other snapshots continue.
 
