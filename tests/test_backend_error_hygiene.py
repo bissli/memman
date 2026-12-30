@@ -337,7 +337,7 @@ def test_swap_reports_a_post_cutover_failure_as_completed(
     monkeypatch.setattr(
         swap_mod, 'run_swap',
         lambda *a, **kw: swap_mod.SwapProgress(
-            state=swap_mod.STATE_DONE, cursor='',
+            state=swap_mod.STATE_DONE,
             target_model='stub-target',
             target_dim=768))
     for raised in (

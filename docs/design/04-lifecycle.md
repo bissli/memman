@@ -93,22 +93,23 @@ The [embedding command reference](../USAGE.md#embedding-operations) gives comple
 
 A swap writes target-model vectors to `embedding_pending`, then switches the store to them. The swap records its progress in `embed_swap_*` metadata. The implementation is [embed/swap.py](../../src/memman/embed/swap.py).
 
-| State            | Meaning                                                            | Recovery after interruption                    |
-| ---------------- | ------------------------------------------------------------------ | ---------------------------------------------- |
-| `backfilling`    | Fill pending vectors in batches, saving a cursor after each batch. | `--resume` continues from the cursor.          |
-| `cutover`        | Backfill is complete; the final transaction is next.               | `--resume` retries the switch.                 |
-| No swap metadata | No swap is in progress.                                            | `embed status` reports the active fingerprint. |
+| State            | Meaning                                                 | Recovery after interruption                                        |
+| ---------------- | ------------------------------------------------------- | ------------------------------------------------------------------ |
+| `backfilling`    | Fill pending vectors in batches, then cut over.         | `--resume` fills the missing vectors. `--abort` discards the swap. |
+| No swap metadata | No swap is in progress.                                 | `embed status` reports the active fingerprint.                     |
 
-On SQLite, cutover copies pending vectors into `embedding` and clears the pending column. On Postgres, it replaces the old column and index with the pending ones. The cutover commits in its own transaction. A second transaction then writes the target fingerprint and deletes every `embed_swap_*` key, so a store with no such key has no swap in progress.
+Cutover is one transaction. It moves the vectors, sets `embedding_model` on every memory that takes a new one, writes the target fingerprint, deletes every `embed_swap_*` key, and sets an existing `embed_reembed_state` to `idle`. On SQLite it copies pending vectors into `embedding` and clears the pending column. On Postgres it locks `insights` in access exclusive mode, then replaces the old column and index with the pending ones. On both, it refuses while a current memory has no pending vector. A refusal or an error rolls the whole switch back and leaves the swap in `backfilling`.
+
+A start and a `--resume` hold `drain.lock` for the whole run. The lock covers one host. On a shared Postgres server, the check at cutover covers the memories other hosts stored before it. A memory that another host's drain began before the cutover and stores after it keeps an old-model vector when both models have the same width, so a swap on a shared server needs the scheduler stopped on every host.
 
 Postgres builds the pending HNSW index concurrently before backfill and requires Postgres 12 or newer. `MEMMAN_EMBED_SWAP_INDEX_TIMEOUT` limits that index build. Zero means no timeout. `MEMMAN_EMBED_SWAP_BATCH_SIZE` controls batch size, defaulting to 200. Both are process-environment settings.
 
-Only current memories receive new vectors. At cutover, Postgres clears vectors on retired memories. SQLite keeps their old vectors. A swap to the current fingerprint does nothing. Returning to an earlier model requires another swap.
+Only current memories receive new vectors. At cutover, Postgres clears vectors on retired memories. SQLite keeps their old vectors. A swap to the current fingerprint does nothing, unless an interrupted `embed reembed` left the store with vectors from two models. The swap then converts every current memory. Returning to an earlier model requires another swap.
 
-`--abort` discards pending vectors and swap metadata and does not require a stopped scheduler. It refuses a swap in the `cutover` state, because the cutover may have committed before a crash, and clearing the metadata then would leave the old fingerprint recorded against the new vectors. `--resume` finishes such a swap: on Postgres, a schema with no `embedding_pending` column counts as cut over, and on SQLite the copy touches only rows whose pending vector is set. `doctor` reports leftover swap metadata through `no_stale_swap_meta` until the swap completes or `--abort` clears it.
+`--abort` discards pending vectors and swap metadata at any time before cutover commits. It does not require a stopped scheduler and does not take `drain.lock`. `doctor` reports leftover swap metadata through `no_stale_swap_meta` until the swap completes or `--abort` clears it.
 
 ### In-place re-embedding
 
-`embed reembed` visits all SQLite stores, except a branch whose parent is not a local SQLite store, and rewrites current memories whose model or vector width differs from the target, or whose vector is missing. It skips matching vectors and retired memories, saves a cursor to support resumption, and writes each store's fingerprint after completion.
+`embed reembed` visits all SQLite stores, except a branch whose parent is not a local SQLite store, and rewrites current memories whose model or vector width differs from the target, or whose vector is missing. It skips matching vectors and retired memories and writes each store's fingerprint after completion. A rerun after an interruption scans each store from the start, so it also converts a memory stored in between. `embed_reembed_state` reads `in_progress` until a store completes.
 
-It refuses to start with a Postgres store selected and otherwise skips Postgres stores. `--dry-run` counts the changes without writing and does not require stopping the scheduler.
+It refuses to start with a Postgres store selected and otherwise skips Postgres stores. A run that writes holds `drain.lock` for the whole sweep. `--dry-run` counts the changes without writing, and requires neither a stopped scheduler nor the lock.

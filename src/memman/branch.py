@@ -110,8 +110,9 @@ def _acquire_drain_lock(data_dir: str) -> int:
         return drain_lock.acquire(data_dir)
     except drain_lock.DrainLockBusy as exc:
         raise click.ClickException(
-            'a drain, store merge, store drop, migrate, backup restore or'
-            ' insights meta is running; re-run when it ends') from exc
+            'a drain, store merge, store drop, migrate, backup restore,'
+            ' insights meta, enrich, embed swap or embed reembed is running;'
+            ' re-run when it ends') from exc
 
 
 @contextlib.contextmanager

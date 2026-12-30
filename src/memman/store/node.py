@@ -6,6 +6,7 @@ import logging
 from datetime import datetime, timezone
 from typing import TYPE_CHECKING, Any
 
+from memman.store.errors import SwapCutoverRefused
 from memman.store.model import Insight, format_timestamp, meta_to_json
 from memman.store.model import parse_timestamp
 
@@ -416,23 +417,21 @@ def get_stats(db: 'DB') -> dict[str, Any]:
     return stats
 
 
-def iter_for_swap(
-        db: 'DB', cursor: str, batch: int) -> list[tuple[str, str]]:
+def iter_for_swap(db: 'DB', batch: int) -> list[tuple[str, str]]:
     """Return rows still needing embedding_pending under the swap.
 
-    Returns `(id, content)` for active rows after `cursor`, in id
-    order, whose `embedding_pending` is still null.
+    Returns `(id, content)` for active rows, in id order, whose
+    `embedding_pending` is still null.
     """
     sql = """
 select id, content
 from insights
 where deleted_at is null and replaced_by is null
   and embedding_pending is null
-  and id > ?
 order by id
 limit ?
 """
-    rows = db._query(sql, (cursor, batch)).fetchall()
+    rows = db._query(sql, (batch,)).fetchall()
     return [(r[0], r[1]) for r in rows]
 
 
@@ -447,9 +446,25 @@ def write_swap_batch(
 def swap_cutover_sqlite(db: 'DB', model: str) -> None:
     """Copy `embedding_pending` into `embedding`, set model, null shadow.
 
-    Runs as a single statement covering every row whose
-    `embedding_pending` is populated. Caller must hold a transaction.
+    Covers every row whose `embedding_pending` is populated. Caller must
+    hold a transaction.
+
+    Raises
+    ------
+    SwapCutoverRefused
+        When a current row has no `embedding_pending`; nothing changes.
     """
+    unfilled_sql = """
+select count(*)
+from insights
+where deleted_at is null and replaced_by is null
+  and embedding_pending is null
+"""
+    unfilled = db._query(unfilled_sql).fetchone()[0]
+    if unfilled:
+        raise SwapCutoverRefused(
+            f'cutover refused: {unfilled} current rows have no pending'
+            ' vector; backfill is incomplete')
     now = format_timestamp(datetime.now(timezone.utc))
     sql = """
 update insights

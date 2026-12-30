@@ -7,7 +7,7 @@ from pathlib import Path
 
 import pytest
 from click.testing import CliRunner
-from memman import config
+from memman import config, drain_lock
 from memman.cli import cli
 from memman.embed import registry
 from memman.embed.fingerprint import Fingerprint, write_fingerprint
@@ -179,3 +179,112 @@ def test_swap_resume_without_inflight_errors(cli_env):
          'embed', 'swap', '--resume'])
     assert result.exit_code != 0
     assert 'no in-flight swap' in result.output
+
+
+_SWAP_START = ['--store', 'main', 'embed', 'swap', '--to', 'fake-target-d384']
+_SWAP_RESUME = ['--store', 'main', 'embed', 'swap', '--resume']
+_REEMBED = ['--store', 'main', 'embed', 'reembed']
+
+
+@pytest.fixture
+def _served_client(monkeypatch):
+    """Give `embed reembed` the fake target as its configured client.
+    """
+    client = _FakeTargetProvider()
+    client.prepare()
+    monkeypatch.setattr('memman.cli.get_client', lambda: client)
+
+
+def _mark_in_flight(data_dir: str) -> None:
+    """Record a backfilling swap to the fake target on store `main`.
+    """
+    db = open_db(str(Path(data_dir) / 'data' / 'main'))
+    backend = SqliteBackend(db)
+    backend.meta.set('embed_swap_state', 'backfilling')
+    backend.meta.set('embed_swap_target_model', 'fake-target-d384')
+    backend.meta.set('embed_swap_target_dim', '384')
+    db.close()
+
+
+@pytest.mark.parametrize('args', [
+    pytest.param(_SWAP_START, id='swap'),
+    pytest.param(_SWAP_RESUME, id='resume'),
+    pytest.param(_REEMBED, id='reembed'),
+    ])
+def test_a_model_change_refuses_while_the_drain_lock_is_held(
+        cli_env, _served_client, args):
+    """A model change does not start beside a running drain.
+
+    Mutation: the command checking only that the scheduler is stopped,
+        so a drain still finishing a memory writes during the change.
+    Oracle: the lock held by the test through `drain_lock.acquire`.
+    """
+    if args == _SWAP_RESUME:
+        _mark_in_flight(cli_env)
+    fd = drain_lock.acquire(cli_env)
+    try:
+        result = CliRunner().invoke(cli, ['--data-dir', cli_env, *args])
+    finally:
+        drain_lock.release(fd)
+
+    assert result.exit_code == 1, result.output
+    assert 'embed swap or embed reembed is running' in result.output
+
+
+@pytest.mark.parametrize('args', [
+    pytest.param(_SWAP_START, id='swap'),
+    pytest.param(_REEMBED, id='reembed'),
+    ])
+def test_a_model_change_holds_the_drain_lock_until_it_exits(
+        cli_env, monkeypatch, args):
+    """The lock is held while rows are embedded and freed on failure.
+
+    Mutation: releasing the lock before the backfill, or leaving it held
+        when the run raises.
+    Oracle: an `acquire` from inside the embedder call, and one after
+        the command returns.
+    """
+    busy = []
+
+    def _probe_then_fail(*args_):
+        try:
+            drain_lock.release(drain_lock.acquire(cli_env))
+            busy.append(False)
+        except drain_lock.DrainLockBusy:
+            busy.append(True)
+        raise RuntimeError('embed outage')
+
+    class _Probe(_FakeTargetProvider):
+        embed = _probe_then_fail
+        embed_batch = _probe_then_fail
+
+    probe = _Probe()
+    probe.prepare()
+    monkeypatch.setitem(registry._GET_FOR_CACHE, 'fake-target-d384', probe)
+    monkeypatch.setattr('memman.cli.get_client', lambda: probe)
+
+    CliRunner().invoke(cli, ['--data-dir', cli_env, *args])
+
+    assert busy == [True]
+    drain_lock.release(drain_lock.acquire(cli_env))
+
+
+@pytest.mark.parametrize('args', [
+    pytest.param(['--store', 'main', 'embed', 'swap', '--abort'], id='abort'),
+    pytest.param([*_REEMBED, '--dry-run'], id='dry-run'),
+    ])
+def test_abort_and_dry_run_ignore_the_drain_lock(
+        cli_env, _served_client, args):
+    """The commands that embed nothing run beside a drain.
+
+    Mutation: taking the drain lock for every `embed swap` or
+        `embed reembed` call.
+    Oracle: the lock held by the test and a zero exit.
+    """
+    fd = drain_lock.acquire(cli_env)
+    try:
+        result = CliRunner().invoke(cli, ['--data-dir', cli_env, *args])
+    finally:
+        drain_lock.release(fd)
+
+    assert result.exit_code == 0, result.output

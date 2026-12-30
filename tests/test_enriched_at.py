@@ -4,12 +4,15 @@
 import logging
 from unittest.mock import MagicMock
 
+import pytest
+from memman import cli as memman_cli
+from memman import drain_lock
 from memman.embed.fingerprint import bound_embedder
 from memman.pipeline import enrich as enrich_mod
 from memman.pipeline.enrich import enrich_pending
 from memman.store.node import insert_insight
 from tests.conftest import insert_pending as _insert_pending
-from tests.conftest import make_insight
+from tests.conftest import invoke, make_insight
 
 
 class TestEnrichedAtColumn:
@@ -208,3 +211,54 @@ class TestEnrichedAtOnEnrichPending:
         after = tmp_db._conn.execute(
             "select embedding from insights where id = 'nv-1'").fetchone()
         assert after[0] is not None
+
+
+@pytest.mark.scheduler_stopped
+@pytest.mark.parametrize(
+    'flags', [[], ['--stranded-only']], ids=['all', 'stranded only'])
+def test_enrich_refuses_while_the_drain_lock_is_held(mm_runner, flags):
+    """Verify enrich does not start beside a drain or an embedding swap.
+
+    Mutation: either enrich path checking only that the scheduler is
+        stopped, or the lock left held when a run ends.
+    Oracle: the lock held by the test, then an `acquire` after a run.
+    """
+    _, data_dir = mm_runner
+    fd = drain_lock.acquire(data_dir)
+    try:
+        refused = invoke(mm_runner, ['enrich', *flags])
+    finally:
+        drain_lock.release(fd)
+    result = invoke(mm_runner, ['enrich', *flags])
+
+    assert refused.exit_code == 1, refused.output
+    assert 're-run when it ends' in refused.output
+    assert result.exit_code == 0, result.output
+    drain_lock.release(drain_lock.acquire(data_dir))
+
+
+@pytest.mark.scheduler_stopped
+def test_enrich_holds_the_drain_lock_while_it_works(mm_runner, monkeypatch):
+    """Verify no swap can start once enrich has bound the old model.
+
+    Mutation: the lock released before the work, so a swap runs to the
+        end beside it and enrich then writes old-model vectors.
+    Oracle: an `acquire` made from inside the run.
+    """
+    _, data_dir = mm_runner
+    busy = []
+    real = memman_cli._get_llm_client_or_fail
+
+    def _probe():
+        try:
+            drain_lock.release(drain_lock.acquire(data_dir))
+            busy.append(False)
+        except drain_lock.DrainLockBusy:
+            busy.append(True)
+        return real()
+
+    monkeypatch.setattr(memman_cli, '_get_llm_client_or_fail', _probe)
+    result = invoke(mm_runner, ['enrich'])
+
+    assert result.exit_code == 0, result.output
+    assert busy == [True]

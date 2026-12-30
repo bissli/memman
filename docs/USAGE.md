@@ -486,7 +486,7 @@ memman migrate --all --yes               # every store, no prompt
 - The DSN for `--to postgres` is `MEMMAN_POSTGRES_DSN_<store>`, then `MEMMAN_DEFAULT_POSTGRES_DSN`. `--all` needs `MEMMAN_DEFAULT_POSTGRES_DSN`.
 - The command prints a plan, with the DSN password hidden, and asks for confirmation. For `--to postgres` the plan also labels each target schema `[will create]`, `[EMPTY, will recreate]`, or `[POPULATED, will DROP CASCADE and recreate]`. `--to sqlite` refuses a store whose SQLite directory already exists.
 - The command skips a store already on the target backend and says so.
-- It refuses a store with an embedding swap in progress. The message names the fix: `memman --store <store> embed swap --resume` finishes the swap, and before cutover `--abort` discards it.
+- It refuses a store with an embedding swap in progress. The message names the fix: `memman --store <store> embed swap --resume` finishes the swap, and `--abort` discards it.
 - It refuses a store whose name is not a valid Postgres identifier, or skips it under `--all`, and the message names a fix, such as a portable name to create and migrate.
 - A migration in the other direction reverses the change. `memman doctor` checks the result: its `stale_post_migrate_source` check warns when SQLite files remain in a store that routes to Postgres.
 
@@ -619,7 +619,7 @@ memman scheduler start
 - The command works in batches of 20 and prints `{processed, remaining}`. `remaining` counts memories still waiting for enrichment after the run.
 - `--stranded-only` selects memories with an enrichment attempt and no completion. `doctor` reports their count as `stranded`.
 - `--progress-jsonl` writes one JSON progress line per memory to stderr.
-- `enrich` refuses a second rebuild on a store while one runs.
+- `enrich` refuses a second rebuild on a store while one runs. A run without `--dry-run` holds `drain.lock`, so it also refuses beside a drain, `embed swap` or `embed reembed`.
 
 ---
 
@@ -632,7 +632,7 @@ Each store records its embedding model and vector dimension in a **fingerprint**
 | `embed status`              | Selected store                                   | Show fingerprint, credentials, and swap progress.                    |
 | `embed swap --to MODEL`     | Selected SQLite or Postgres store                | Change model while recall continues using old vectors until cutover. |
 | `embed swap --resume`       | Selected store                                   | Continue an interrupted swap.                                        |
-| `embed swap --abort`        | Selected store                                   | Discard pending vectors and swap state, before cutover only.         |
+| `embed swap --abort`        | Selected store                                   | Discard pending vectors and swap state.                              |
 | `embed reembed [--dry-run]` | SQLite stores, Postgres-parent branches excepted | Rewrite vectors using `MEMMAN_EMBED_MODEL`.                          |
 
 To change one store's model:
@@ -649,9 +649,9 @@ After a failed swap, `embed status` shows its state, and `--resume` or `--abort`
 
 - It needs a stopped scheduler, except with `--abort`. Recall keeps reading the old vectors while the swap writes new ones into the `embedding_pending` column in batches of `MEMMAN_EMBED_SWAP_BATCH_SIZE` (default 200).
 - On Postgres, the swap first builds an HNSW index on the new column.
-- The final switch, called cutover, replaces the old vectors in one transaction. Returning to the old model requires another full swap.
-- One swap or abort runs per store at a time. A second one, from any shell, refuses while the first holds the store's swap lock.
-- `--resume` continues an interrupted swap from its recorded cursor. `--abort` discards pending vectors and swap state. Once a swap reaches cutover, `--abort` refuses and `--resume` finishes it, because the cutover may already have committed.
+- The final switch, called cutover, replaces the old vectors, writes the new fingerprint and deletes the swap state in one transaction. It refuses while a current memory has no pending vector, and `--resume` then fills the missing ones. Returning to the old model requires another full swap.
+- A start and a `--resume` hold `drain.lock` for the whole run, so one swap or `embed reembed` runs per data directory, and none runs beside a drain. `--abort` takes only the store's swap lock, which also refuses a second swap or abort on the same store.
+- `--resume` continues an interrupted swap: it embeds every current memory that has no pending vector, then cuts over. `--abort` discards pending vectors and swap state.
 - The swap leaves `MEMMAN_EMBED_MODEL` unchanged.
 
 **`embed reembed`** converts every SQLite store under the data directory to the `MEMMAN_EMBED_MODEL` client.
@@ -659,7 +659,8 @@ After a failed swap, `embed status` shows its state, and `--resume` or `--abort`
 - It needs a stopped scheduler, except with `--dry-run`. It refuses to run when the selected store is on Postgres, and it skips Postgres stores.
 - A branch keeps its parent's model, so `embed reembed` skips a branch whose parent is not a local SQLite store. Such a branch needs `embed swap` after its parent swaps.
 - For each store, it re-embeds every current memory whose vector is not on the target model and writes the new fingerprint to the store. An empty store gets only the fingerprint.
-- A second run resumes an interrupted one.
+- A second run finishes an interrupted one. It scans every memory again and embeds only those not yet on the target model.
+- A run without `--dry-run` holds `drain.lock`, so it refuses while a drain, a swap or another command that takes the lock is running.
 
 To change the global embedding model:
 

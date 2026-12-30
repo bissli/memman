@@ -150,7 +150,7 @@ The default data directory is `~/.memman`:
 +-- active                      # name of the active store
 +-- instance_id                 # random id of this data dir, written by the first store branch
 +-- queue.db                    # the write queue and drain records
-+-- drain.lock                  # held by drains, migrate, backup restore
++-- drain.lock                  # held by drains, store merge and drop, migrate, backup restore, insights meta, enrich, embed swap, embed reembed
 +-- model.state                 # result of the daily model check
 +-- scheduler.state             # started or stopped
 +-- scheduler.serve_interval    # interval of a running serve loop

@@ -1,20 +1,21 @@
 """Embedding swap orchestration shared by both backends.
 
-State machine: '' (not started) -> backfilling -> cutover -> done.
+State machine: '' (not started) -> backfilling -> done.
 
-Per-store progress is persisted in `meta.embed_swap_*` keys so a
-crashed swap can resume from the recorded cursor without re-embedding
-completed rows. Backend-specific DDL (lazy `embedding_pending` column,
-cutover transaction, abort cleanup) lives on each backend instance:
+Per-store progress is persisted in `meta.embed_swap_*` keys, and a
+filled `embedding_pending` marks a completed row, so a crashed swap
+resumes without re-embedding it. Backend-specific DDL (lazy
+`embedding_pending` column, cutover, abort cleanup) lives on each backend
+instance:
 
 - `backend.swap_prepare(target_dim)` -- idempotent ADD COLUMN
-- `backend.iter_for_swap(cursor, batch)` -- rows where
-  `embedding_pending is null`, ordered by id, after `cursor`
+- `backend.iter_for_swap(batch)` -- rows where
+  `embedding_pending is null`, ordered by id
 - `backend.write_swap_batch(items)` -- batch update of
   `embedding_pending` for each (id, vec)
-- `backend.swap_cutover(target)` -- atomic switch to the `target`
-  `Fingerprint` (drop+rename on Postgres, copy+null on SQLite); the
-  orchestrator writes the new fingerprint after it returns
+- `backend.swap_cutover(target)` -- switch the vectors to the `target`
+  `Fingerprint` (drop+rename on Postgres, copy+null on SQLite), inside
+  the transaction where the orchestrator writes the new fingerprint
 - `backend.swap_abort()` -- drop/clear `embedding_pending` and clear
   swap meta
 
@@ -33,23 +34,20 @@ from memman.embed import EmbeddingProvider
 from memman.embed.fingerprint import Fingerprint, stored_fingerprint
 from memman.embed.fingerprint import write_fingerprint
 from memman.store.backend import Backend
-from memman.store.errors import SwapCutoverRefused
 
 logger = logging.getLogger('memman')
 
 STATE_BACKFILLING = 'backfilling'
-STATE_CUTOVER = 'cutover'
 STATE_DONE = 'done'
 
 DEFAULT_BATCH_SIZE = 200
 
 META_STATE = 'embed_swap_state'
-META_CURSOR = 'embed_swap_cursor'
 META_MODEL = 'embed_swap_target_model'
 META_DIM = 'embed_swap_target_dim'
 
 _META_KEYS = (
-    META_STATE, META_CURSOR, META_MODEL, META_DIM)
+    META_STATE, META_MODEL, META_DIM)
 
 
 @dataclass
@@ -65,7 +63,6 @@ class SwapProgress:
     """Snapshot of swap meta keys read from a backend.
     """
     state: str
-    cursor: str
     target_model: str
     target_dim: int
 
@@ -94,33 +91,26 @@ def read_progress(backend: Backend) -> SwapProgress:
         dim = 0
     return SwapProgress(
         state=meta.get(META_STATE) or '',
-        cursor=meta.get(META_CURSOR) or '',
         target_model=meta.get(META_MODEL) or '',
         target_dim=dim)
 
 
-def swap_remedy(store: str, state: str) -> str:
+def swap_remedy(store: str) -> str:
     """The commands that settle an in-flight swap, for an error message.
 
     Parameters
     ----------
     store : str
         Store name, spliced into each command.
-    state : str
-        Recorded `embed_swap_state`. At `cutover` only `--resume`
-        works, since `abort_swap` refuses there.
 
     Returns
     -------
     str
-        A clause naming `--resume`, and `--abort` before cutover.
+        A clause naming `--resume` and `--abort`.
     """
-    resume = f'run `memman --store {store} embed swap --resume` to finish it'
-    if state == STATE_CUTOVER:
-        return resume
     return (
-        f'{resume}, or `memman --store {store} embed swap --abort`'
-        ' to discard it')
+        f'run `memman --store {store} embed swap --resume` to finish it,'
+        f' or `memman --store {store} embed swap --abort` to discard it')
 
 
 def abort_swap(backend: Backend) -> None:
@@ -129,19 +119,12 @@ def abort_swap(backend: Backend) -> None:
     Raises
     ------
     RuntimeError
-        When another session holds the swap lock, or the swap has
-        reached the cutover state. The one-way cutover may already have
-        committed, and clearing the swap keys then would leave the old
-        fingerprint over the new vectors.
+        When another session holds the swap lock.
     """
     with backend.swap_lock() as held:
         if not held:
             raise RuntimeError(
                 'another swap is in progress; wait for it to finish')
-        if backend.meta.get(META_STATE) == STATE_CUTOVER:
-            raise RuntimeError(
-                'swap has reached cutover and cannot be aborted;'
-                ' run `memman embed swap --resume` to finish it')
         backend.swap_abort()
         with backend.transaction():
             for key in _META_KEYS:
@@ -175,22 +158,26 @@ def run_swap(
         When an in-flight swap targets a different fingerprint, the
         recorded state is unknown, or `embed_batch` returns the wrong
         number of vectors.
+    SwapCutoverRefused
+        When a current row has no pending vector at cutover. The swap
+        stays in backfill.
     """
     batch_size = batch_size_from_env()
     progress = read_progress(backend)
     target = Fingerprint(model=plan.target_model, dim=plan.target_dim)
     done = SwapProgress(
         state=STATE_DONE,
-        cursor='',
         target_model=plan.target_model,
         target_dim=plan.target_dim)
     if progress.state == '':
-        if stored_fingerprint(backend) == target:
+        # An interrupted reembed leaves rows on a model that the
+        # fingerprint does not name.
+        if (stored_fingerprint(backend) == target
+                and backend.meta.get('embed_reembed_state') != 'in_progress'):
             return done
         backend.swap_prepare(plan.target_dim)
         with backend.transaction():
             backend.meta.set(META_STATE, STATE_BACKFILLING)
-            backend.meta.set(META_CURSOR, '')
             backend.meta.set(META_MODEL, plan.target_model)
             backend.meta.set(META_DIM, str(plan.target_dim))
     elif progress.state == STATE_BACKFILLING:
@@ -202,44 +189,30 @@ def run_swap(
                 f' does not match requested target'
                 f' ({plan.target_model}/dim={plan.target_dim});'
                 ' abort first or pass --resume without --to')
-    elif progress.state == STATE_CUTOVER:
-        pass
     else:
         raise RuntimeError(
             f'unknown swap state {progress.state!r}; manual cleanup'
             ' required')
 
-    if progress.state in {'', STATE_BACKFILLING}:
-        while True:
-            cursor = backend.meta.get(META_CURSOR) or ''
-            rows = backend.iter_for_swap(cursor, batch_size)
-            if not rows:
-                break
-            texts = [content for (_id, content) in rows]
-            vecs = ec_new.embed_batch(texts)
-            if len(vecs) != len(rows):
-                raise RuntimeError(
-                    f'embed_batch returned {len(vecs)} vectors for'
-                    f' {len(rows)} inputs')
-            items = [(rid, vecs[i]) for i, (rid, _) in enumerate(rows)]
-            last_id = items[-1][0]
-            with backend.transaction():
-                backend.write_swap_batch(items)
-                backend.meta.set(META_CURSOR, last_id)
+    while True:
+        rows = backend.iter_for_swap(batch_size)
+        if not rows:
+            break
+        texts = [content for (_id, content) in rows]
+        vecs = ec_new.embed_batch(texts)
+        if len(vecs) != len(rows):
+            raise RuntimeError(
+                f'embed_batch returned {len(vecs)} vectors for'
+                f' {len(rows)} inputs')
+        items = [(rid, vecs[i]) for i, (rid, _) in enumerate(rows)]
+        with backend.transaction():
+            backend.write_swap_batch(items)
 
     with backend.transaction():
-        backend.meta.set(META_STATE, STATE_CUTOVER)
-    # A refused cutover changed nothing. Backfill again from the start
-    # so the next resume fills the rows the check found missing.
-    try:
         backend.swap_cutover(target)
-    except SwapCutoverRefused:
-        with backend.transaction():
-            backend.meta.set(META_STATE, STATE_BACKFILLING)
-            backend.meta.set(META_CURSOR, '')
-        raise
-    with backend.transaction():
         write_fingerprint(backend, target)
         for key in _META_KEYS:
             backend.meta.delete(key)
+        if backend.meta.get('embed_reembed_state') is not None:
+            backend.meta.set('embed_reembed_state', 'idle')
     return done

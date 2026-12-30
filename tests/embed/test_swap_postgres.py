@@ -7,13 +7,21 @@ and abort cleanup. Recall is expected to keep working throughout
 because the reads continue to hit `embedding` until cutover commits.
 """
 
+import os
+from pathlib import Path
+
 import pytest
+from click.testing import CliRunner
 
 psycopg = pytest.importorskip('psycopg')
 
+from memman import config
+from memman.cli import cli
+from memman.embed import registry
 from memman.embed.fingerprint import Fingerprint, stored_fingerprint
 from memman.embed.fingerprint import write_fingerprint
 from memman.embed.swap import STATE_DONE, SwapPlan, abort_swap, run_swap
+from memman.setup import scheduler as sched_mod
 from memman.store.errors import BackendError
 from memman.store.model import Insight
 from memman.store.postgres import _assert_vector_dim_matches, _store_schema
@@ -210,50 +218,15 @@ def test_swap_lock_blocks_concurrent_swap(swap_backend):
         other.close()
 
 
-def test_swap_resume_finishes_after_a_crash_past_cutover(
-        swap_backend, monkeypatch):
-    """--resume finishes a swap whose cutover committed before a crash.
-
-    Mutation: the bug itself - the resumed cutover re-runs a check on
-        `embedding_pending`, a column the committed cutover already
-        renamed, so the swap can never finish or clear its keys.
-    Oracle: the plan's hand-set target fingerprint and an empty swap
-        state after the resume.
-    """
-    backend, _pg_dsn, _store_name = swap_backend
-    _seed(backend, 3)
-    ec = _StubEmbedder(dim=384)
-    plan = SwapPlan(
-        target_model='stub-target-d384',
-        target_dim=384)
-
-    def _crash(*args, **kwargs):
-        raise RuntimeError('crash after cutover')
-
-    monkeypatch.setattr('memman.embed.swap.write_fingerprint', _crash)
-    with pytest.raises(RuntimeError, match='crash after cutover'):
-        run_swap(backend, ec, plan)
-    monkeypatch.setattr(
-        'memman.embed.swap.write_fingerprint', write_fingerprint)
-
-    progress = run_swap(backend, ec, plan)
-
-    assert progress.state == STATE_DONE
-    assert stored_fingerprint(backend) == Fingerprint(
-        model='stub-target-d384', dim=384)
-    assert backend.meta.get('embed_swap_state') is None
-
-
 def test_swap_resume_recovers_after_the_cutover_check_refuses(
         swap_backend, monkeypatch):
-    """A refused cutover returns the swap to backfill so --resume ends it.
+    """A refused cutover leaves the swap in backfill so --resume ends it.
 
-    Mutation: the refusal leaving the state at `cutover`, so every
-        resume reruns the same failing check, abort refuses, and the
-        store is stuck until someone edits its meta table.
-    Oracle: a row inserted below the backfill cursor after a crash -
-        the case the check exists to catch - and the plan's target
-        fingerprint once the second resume finishes.
+    Mutation: the refusal leaving the swap in a state no resume can
+        backfill from.
+    Oracle: a row inserted after the backfill's last read - the case the
+        check exists to catch - and the plan's target fingerprint once
+        the second resume finishes.
     """
     backend, _pg_dsn, _store_name = swap_backend
     _seed(backend, 4)
@@ -274,11 +247,21 @@ def test_swap_resume_recovers_after_the_cutover_check_refuses(
     monkeypatch.setattr(ec, 'embed_batch', _crash_on_second_batch)
     with pytest.raises(RuntimeError, match='embed outage'):
         run_swap(backend, ec, plan)
-    with backend.transaction():
-        backend.nodes.insert(Insight(id='0000-new', content='late row'))
-        backend.nodes.update_embedding(
-            '0000-new', _pg_vec(99), 'voyage-3-lite')
+    real_iter = backend.iter_for_swap
+    late = []
 
+    def _iter_then_add(batch):
+        rows = real_iter(batch)
+        if not rows and not late:
+            late.append('0000-new')
+            with backend.transaction():
+                backend.nodes.insert(
+                    Insight(id='0000-new', content='late row'))
+                backend.nodes.update_embedding(
+                    '0000-new', _pg_vec(99), 'voyage-3-lite')
+        return rows
+
+    monkeypatch.setattr(backend, 'iter_for_swap', _iter_then_add)
     with pytest.raises(BackendError, match='backfill is incomplete'):
         run_swap(backend, ec, plan)
     progress = run_swap(backend, ec, plan)
@@ -319,35 +302,49 @@ def test_swap_abort_refuses_while_another_session_holds_the_lock(swap_backend):
             assert cur.fetchone() is not None
 
 
-def test_swap_keeps_cutover_state_when_a_committed_cutover_errors(
+def test_a_lock_timeout_at_cutover_prints_one_line_and_resumes(
         swap_backend, monkeypatch):
-    """An error after the cutover commits leaves the state at cutover.
+    """A switch that cannot lock the table fails cleanly and resumes.
 
-    Mutation: returning the swap to backfill on any `BackendError`
-        from the cutover, so a commit that landed but failed to confirm
-        lets abort clear the keys over the new vectors, and resume
-        reads a column the cutover already renamed.
-    Oracle: a real cutover followed by a raised error, then the plan's
-        target fingerprint once resume finishes the swap.
+    Mutation: the driver error leaving the cutover untranslated, which
+        prints a traceback, or the swap leaving the backfilling state.
+    Oracle: a second session reading `insights` inside an open
+        transaction, which blocks an access exclusive lock.
     """
-    backend, _pg_dsn, _store_name = swap_backend
-    _seed(backend, 3)
-    ec = _StubEmbedder(dim=384)
-    plan = SwapPlan(
-        target_model='stub-target-d384',
-        target_dim=384)
-    real_cutover = backend.swap_cutover
+    backend, pg_dsn, store_name = swap_backend
+    _seed(backend, 2)
+    backend.swap_prepare(384)
+    backend.meta.set('embed_swap_state', 'backfilling')
+    backend.meta.set('embed_swap_target_model', 'stub-target-d384')
+    backend.meta.set('embed_swap_target_dim', '384')
+    data_dir = os.environ['MEMMAN_DATA_DIR']
+    env_file = Path(data_dir) / 'env'
+    env_file.write_text(
+        env_file.read_text()
+        + f'{config.BACKEND_FOR(store_name)}=postgres\n'
+        + f'{config.POSTGRES_DSN_FOR(store_name)}={pg_dsn}\n')
+    monkeypatch.setattr(
+        sched_mod, 'read_state', lambda: sched_mod.STATE_STOPPED)
+    monkeypatch.setitem(
+        registry._GET_FOR_CACHE, 'stub-target-d384', _StubEmbedder(dim=384))
+    args = ['--data-dir', data_dir, '--store', store_name,
+            'embed', 'swap', '--resume']
 
-    def _cutover_then_lose_the_ack(target):
-        real_cutover(target)
-        raise BackendError('postgres query failed: connection lost')
+    with psycopg.connect(pg_dsn) as holder:
+        holder.execute(
+            f'select 1 from {_store_schema(store_name)}.insights')
+        with monkeypatch.context() as patch:
+            patch.setenv('PGOPTIONS', '-c lock_timeout=500ms')
+            refused = CliRunner().invoke(cli, args)
 
-    monkeypatch.setattr(backend, 'swap_cutover', _cutover_then_lose_the_ack)
-    with pytest.raises(BackendError, match='connection lost'):
-        run_swap(backend, ec, plan)
-    monkeypatch.setattr(backend, 'swap_cutover', real_cutover)
+    assert refused.exit_code == 1, refused.output
+    lines = refused.output.strip().splitlines()
+    assert len(lines) == 1, refused.output
+    assert 'lock timeout' in lines[0]
+    assert backend.meta.get('embed_swap_state') == 'backfilling'
 
-    assert backend.meta.get('embed_swap_state') == 'cutover'
-    assert run_swap(backend, ec, plan).state == STATE_DONE
+    result = CliRunner().invoke(cli, args)
+
+    assert result.exit_code == 0, result.output
     assert stored_fingerprint(backend) == Fingerprint(
         model='stub-target-d384', dim=384)

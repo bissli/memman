@@ -593,13 +593,12 @@ class Backend(Protocol):
         """
         ...
 
-    def iter_for_swap(
-            self, cursor: str, batch: int) -> list[tuple[Id, str]]:
+    def iter_for_swap(self, batch: int) -> list[tuple[Id, str]]:
         """Return up to `batch` (id, content) pairs needing pending vectors.
 
-        Filtered to `embedding_pending IS NULL` and `id > cursor`,
-        ordered by id ascending. Used by the swap orchestrator to
-        page through rows resumably.
+        Filtered to `embedding_pending IS NULL`, ordered by id
+        ascending, so a resumed swap also gets a row stored while it
+        was stopped, whatever its id.
         """
         ...
 
@@ -610,12 +609,20 @@ class Backend(Protocol):
         ...
 
     def swap_cutover(self, target: 'Fingerprint') -> None:
-        """Atomically promote `embedding_pending` to `embedding`.
+        """Promote `embedding_pending` to `embedding`.
 
         SQLite: `update insights set embedding = embedding_pending,
         embedding_pending = null`. Postgres: drop `embedding`,
-        rename `embedding_pending` to `embedding` in one
-        transaction. The caller writes the new fingerprint.
+        rename `embedding_pending` to `embedding`. Both set
+        `embedding_model` to the target on every row that takes a new
+        vector. The caller holds a transaction and writes the new
+        fingerprint in it.
+
+        Raises
+        ------
+        SwapCutoverRefused
+            When a current row has no `embedding_pending`; nothing
+            changes.
         """
         ...
 

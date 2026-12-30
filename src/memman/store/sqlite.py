@@ -549,11 +549,10 @@ class SqliteBackend(Backend):
         """
         return
 
-    def iter_for_swap(
-            self, cursor: str, batch: int) -> list[tuple[str, str]]:
+    def iter_for_swap(self, batch: int) -> list[tuple[str, str]]:
         """Return rows still needing `embedding_pending`.
         """
-        return _node.iter_for_swap(self._db, cursor, batch)
+        return _node.iter_for_swap(self._db, batch)
 
     def write_swap_batch(
             self, items: list[tuple[str, list[float]]]) -> None:
@@ -565,8 +564,7 @@ class SqliteBackend(Backend):
     def swap_cutover(self, target: Fingerprint) -> None:
         """Copy `embedding_pending` into `embedding`, set model, null shadow.
 
-        Runs in its own transaction. The caller writes the fingerprint
-        afterward.
+        Joins the caller's transaction, else opens one.
         """
         with self.transaction():
             _node.swap_cutover_sqlite(self._db, target.model)
@@ -801,7 +799,7 @@ class SqliteMigrator(Migrator):
             raise MigrateError(
                 f'sqlite store {store!r} has an embed swap in'
                 f' flight (state={swap_state[0]!r});'
-                f' {swap_remedy(store, swap_state[0])}')
+                f' {swap_remedy(store)}')
 
     def preflight_target(self, store: str) -> None:
         sanitize_identifier(store)

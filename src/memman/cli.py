@@ -4481,9 +4481,6 @@ def _enrich_stranded_only(
     """
     from memman.pipeline.enrich import MAX_ENRICH_BATCH, enrich_pending
 
-    if not dry_run:
-        _require_stopped('rebuild')
-
     with _active_backend(ctx) as backend:
         stranded = backend.nodes.enrichment_coverage().stranded
         if dry_run:
@@ -4584,13 +4581,15 @@ def enrich(ctx: click.Context, dry_run: bool,
            progress_jsonl: bool, stranded_only: bool) -> None:
     """Re-enrich all insights through the full LLM pipeline.
     """
+    if not dry_run:
+        _require_stopped('rebuild')
+        ctx.call_on_close(functools.partial(
+            release, branch_mod._acquire_drain_lock(ctx.obj['data_dir'])))
     if stranded_only:
         _enrich_stranded_only(
             ctx, dry_run=dry_run, progress_jsonl=progress_jsonl)
         return
 
-    if not dry_run:
-        _require_stopped('rebuild')
     from memman.pipeline.enrich import MAX_ENRICH_BATCH, enrich_pending
 
     with _active_backend(ctx) as backend:
@@ -4702,7 +4701,6 @@ def embed_status(ctx: click.Context) -> None:
     if progress.state:
         out['swap'] = {
             'state': progress.state,
-            'cursor': progress.cursor,
             'target_model': progress.target_model,
             'target_dim': progress.target_dim,
             }
@@ -4718,9 +4716,9 @@ def _reembed_one_store(
     """Re-embed a single store with the active client.
 
     Walks all active insights, comparing each to `target`. Rows that
-    already match are skipped. The per-row blob write and cursor
-    advance is one transaction. The final fingerprint write, cursor
-    reset and state=idle is another.
+    already match are skipped, so a rerun after a crash embeds only the
+    rest. The final fingerprint write and state=idle are one
+    transaction.
 
     Parameters
     ----------
@@ -4755,19 +4753,15 @@ def _reembed_one_store(
                     f'another reembed is in progress on {store_name}')
 
             cur_state = backend.meta.get('embed_reembed_state')
-            cursor = backend.meta.get('embed_reembed_cursor') or ''
-
             scanned = 0
             reembedded = 0
 
             if not dry_run and cur_state != 'in_progress':
-                with backend.transaction():
-                    backend.meta.set('embed_reembed_state', 'in_progress')
-                    backend.meta.set('embed_reembed_cursor', '')
-                cursor = ''
+                backend.meta.set('embed_reembed_state', 'in_progress')
 
             bar.set_description(f'reembed {store_name}')
 
+            cursor = ''
             while True:
                 rows = iter_for_reembed(db, cursor, _REEMBED_BATCH)
                 if not rows:
@@ -4780,17 +4774,11 @@ def _reembed_one_store(
                         row_model == target.model
                         and row_dim == target.dim
                         and blob_len)
-                    if not matches and not dry_run:
-                        new_vec = ec.embed(content)
-                        with backend.transaction():
+                    if not matches:
+                        if not dry_run:
                             backend.nodes.update_embedding(
-                                row_id, new_vec, target.model)
-                            backend.meta.set(
-                                'embed_reembed_cursor', row_id)
+                                row_id, ec.embed(content), target.model)
                         reembedded += 1
-                    elif not dry_run:
-                        backend.meta.set(
-                            'embed_reembed_cursor', row_id)
                     cursor = row_id
                     bar.update(1)
 
@@ -4803,7 +4791,6 @@ def _reembed_one_store(
 
             with backend.transaction():
                 write_fingerprint(backend, target)
-                backend.meta.set('embed_reembed_cursor', '')
                 backend.meta.set('embed_reembed_state', 'idle')
 
             stats = {
@@ -4836,10 +4823,12 @@ def embed_reembed(ctx: click.Context, dry_run: bool) -> None:
     2. Existing DB on the same model - rows match; skip re-embed.
     3. Model change - rows mismatch; re-embed each.
 
-    The sweep is resumable per store: progress is tracked in each
-    store's `meta.embed_reembed_state` and `meta.embed_reembed_cursor`.
-    A crash mid-sweep leaves state='in_progress'; re-running picks
-    up from the cursor.
+    A crash mid-sweep leaves the store's `meta.embed_reembed_state` at
+    'in_progress'. A rerun scans every store from the start and skips the
+    rows already converted.
+
+    A run that writes holds the drain lock, so no drain, swap or second
+    reembed runs beside it on this data directory.
     """
     data_dir = ctx.obj['data_dir']
     active_name = _resolve_store_name(data_dir, ctx.obj['store'])
@@ -4850,6 +4839,8 @@ def embed_reembed(ctx: click.Context, dry_run: bool) -> None:
 
     if not dry_run:
         _require_stopped('reembed')
+        ctx.call_on_close(functools.partial(
+            release, branch_mod._acquire_drain_lock(data_dir)))
 
     ec = get_client()
     if not ec.available():
@@ -4913,14 +4904,14 @@ def embed_reembed(ctx: click.Context, dry_run: bool) -> None:
          " (e.g. 'voyageai/voyage-4-lite').")
 @click.option(
     '--resume', 'resume', is_flag=True, default=False,
-    help='Continue an in-flight swap from the recorded cursor.')
+    help='Continue an in-flight swap: embed the rows still missing a'
+         ' vector, then cut over.')
 @click.option(
     '--abort', 'abort', is_flag=True, default=False,
-    help='Discard the in-flight swap before cutover. Drops'
-         ' embedding_pending and clears all swap meta. A swap at'
-         ' cutover refuses the abort; --resume finishes it. Cutover is'
-         ' one-way, so reverting requires running swap again with the'
-         ' old model (full re-embed cost).')
+    help='Discard the in-flight swap. Drops embedding_pending and clears'
+         ' all swap meta. Cutover is one-way, so reverting a finished swap'
+         ' requires running swap again with the old model (full re-embed'
+         ' cost).')
 @click.pass_context
 def embed_swap(
         ctx: click.Context, to_model: str,
@@ -4929,11 +4920,14 @@ def embed_swap(
 
     Postgres: shadow `embedding_pending vector(N)` column with HNSW
     built CONCURRENTLY, backfilled `WHERE embedding_pending IS NULL`,
-    cut over in one transaction (drop + rename). SQLite: shadow
-    `embedding_pending BLOB` column populated under
-    `swap_lock()`, cutover is `update insights set
-    embedding=embedding_pending, embedding_pending=null`. Recall
-    keeps reading `embedding` throughout.
+    cut over by drop + rename. SQLite: shadow `embedding_pending BLOB`
+    column, cut over by `update insights set
+    embedding=embedding_pending, embedding_pending=null`. On both, the
+    vectors, the fingerprint and the swap keys change in one
+    transaction. Recall keeps reading `embedding` until then.
+
+    A start and a `--resume` hold the drain lock and the store's swap
+    lock. `--abort` takes only the swap lock.
 
     Rollback note: cutover is one-way -- old embeddings are dropped.
     Reverting requires running swap again with the old model (full
@@ -4952,6 +4946,9 @@ def embed_swap(
 
     data_dir = ctx.obj['data_dir']
     name = _resolve_store_name(data_dir, ctx.obj['store'])
+    if not abort:
+        ctx.call_on_close(functools.partial(
+            release, branch_mod._acquire_drain_lock(data_dir)))
     with factory.open_backend(name, data_dir) as backend:
         if abort:
             try:
@@ -5002,10 +4999,10 @@ def embed_swap(
         # Notes:
         # - Everything below runs after the one-way cutover, so a
         #   backend failure here must not read as a retryable swap.
-        #   `run_swap` already wrote the fingerprint in one
-        #   transaction with its own state cleanup, so this block is a
-        #   confirming re-read. The generic seam message would read
-        #   like a failure to connect before any data moved.
+        #   `run_swap` already wrote the fingerprint in the cutover's
+        #   own transaction, so this block is a confirming re-read. The
+        #   generic seam message would read like a failure to connect
+        #   before any data moved.
         # - Re-running the same swap is safe: `run_swap` returns DONE
         #   at once when the stored fingerprint already matches the
         #   target, so it re-embeds nothing.

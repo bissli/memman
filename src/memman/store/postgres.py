@@ -1242,16 +1242,14 @@ class PostgresBackend(Backend):
         _check_pg_version(self._dsn)
         _swap_prepare_pg(self._dsn, self._schema, int(target_dim))
 
-    def iter_for_swap(
-            self, cursor: str, batch: int) -> list[tuple[str, str]]:
+    def iter_for_swap(self, batch: int) -> list[tuple[str, str]]:
         sql = (
             f'select id, content from {self._schema}.insights'
             f' where deleted_at is null and replaced_by is null'
             f'   and embedding_pending is null'
-            f'   and id > %s'
             f' order by id limit %s')
         with self._conn.cursor() as cur:
-            cur.execute(sql, (cursor, int(batch)))
+            cur.execute(sql, (int(batch),))
             return [(r[0], r[1]) for r in cur.fetchall()]
 
     def write_swap_batch(
@@ -1267,7 +1265,7 @@ class PostgresBackend(Backend):
                 sql, [(vec, rid) for (rid, vec) in items])
 
     def swap_cutover(self, target: Fingerprint) -> None:
-        _swap_cutover_pg(self._dsn, self._schema)
+        _swap_cutover_pg(self._conn, self._schema, target.model)
 
     def swap_abort(self) -> None:
         _swap_abort_pg(self._dsn, self._schema)
@@ -1593,7 +1591,7 @@ def _assert_vector_dim_matches(
         Store name.
     expected_dim : int
         Dim of the operator's active embedding fingerprint. While
-        `meta.embed_swap_state` is `backfilling` or `cutover`, the dim
+        `meta.embed_swap_state` is `backfilling`, the dim
         of the in-flight `embedding_pending` column also passes, so a
         process can open the store mid-swap.
 
@@ -1621,7 +1619,7 @@ where attrelid = (%s || '.insights')::regclass
     dims = {r[0]: int(r[1]) for r in rows if r[1] is not None
             and int(r[1]) > 0}
     swap_state = (state_row[0] if state_row else '') or ''
-    swap_active = swap_state in {'backfilling', 'cutover'}
+    swap_active = swap_state == 'backfilling'
     accepted = {dims['embedding']}
     if swap_active and 'embedding_pending' in dims:
         accepted.add(dims['embedding_pending'])
@@ -1738,69 +1736,69 @@ def _swap_prepare_pg(
 
 
 def _swap_cutover_pg(
-        dsn: str, schema: str) -> None:
-    """Atomic switch from `embedding` to `embedding_pending`.
+        conn: psycopg.Connection, schema: str, model: str) -> None:
+    """Switch `embedding` to `embedding_pending`, set the model name.
 
-    One transaction with `statement_timeout=0` replaces the column and
-    renames the pending HNSW index to the canonical name. The
-    orchestrator records cutover state and writes the fingerprint
-    around this call.
-
-    A schema with no `embedding_pending` column already committed its
-    cutover, so a resume after a crash past that commit changes
-    nothing here and the orchestrator finishes the swap.
+    Parameters
+    ----------
+    conn : psycopg.Connection
+        The backend's own connection, so the switch joins the caller's
+        transaction and commits with it.
+    schema : str
+        Store schema; must be a plain SQL identifier.
+    model : str
+        `embedding_model` of every row that takes a new vector.
 
     Raises
     ------
     SwapCutoverRefused
-        When fewer current rows carry `embedding_pending` than carry
-        `embedding` (the backfill is incomplete); nothing changes.
+        When a current row has no `embedding_pending`; nothing changes.
+    BackendError
+        On a driver error, a `lock_timeout` included.
     """
+    import psycopg as _psycopg
+
     _check_identifier(schema)
     canonical_idx = f'idx_insights_hnsw_{schema}'
     pending_idx = _swap_pending_index_name(schema)
-    pending_sql = (
-        'select 1 from information_schema.columns'
-        ' where table_schema = %s and table_name = %s'
-        " and column_name = 'embedding_pending'")
-    with _connection(dsn, autocommit=True) as conn, conn.cursor() as cur:
-        cur.execute(pending_sql, (schema, 'insights'))
-        if cur.fetchone() is None:
-            logger.debug(f'swap cutover on {schema}: already committed')
-            return
-    verify_sql = (
-        f'select count(*) filter (where embedding is not null),'
-        f' count(*) filter (where embedding_pending is not null)'
-        f' from {schema}.insights where deleted_at is null and replaced_by is null')
-    with _connection(dsn, autocommit=False) as conn:
-        try:
-            with conn.cursor() as cur:
-                cur.execute("set local statement_timeout = '0'")
-                cur.execute(verify_sql)
-                row = cur.fetchone()
-                old_count = int(row[0]) if row else 0
-                new_count = int(row[1]) if row else 0
-                if new_count < old_count:
-                    raise SwapCutoverRefused(
-                        f'cutover refused: embedding_pending has'
-                        f' {new_count} rows but embedding has'
-                        f' {old_count}; backfill is incomplete')
-                cur.execute(
-                    f'drop index if exists'
-                    f' {schema}.{canonical_idx} cascade')
-                cur.execute(
-                    f'alter table {schema}.insights'
-                    f' drop column embedding')
-                cur.execute(
-                    f'alter table {schema}.insights'
-                    f' rename column embedding_pending to embedding')
-                cur.execute(
-                    f'alter index if exists {schema}.{pending_idx}'
-                    f' rename to {canonical_idx}')
-            conn.commit()
-        except Exception:
-            conn.rollback()
-            raise
+    unfilled_sql = f"""
+select count(*)
+from {schema}.insights
+where deleted_at is null and replaced_by is null
+  and embedding_pending is null
+"""
+    try:
+        with conn.transaction(), conn.cursor() as cur:
+            cur.execute("set local statement_timeout = '0'")
+            # A drain on another host can still write, so lock before
+            # the check.
+            cur.execute(
+                f'lock table {schema}.insights in access exclusive mode')
+            cur.execute(unfilled_sql)
+            row = cur.fetchone()
+            unfilled = int(row[0]) if row else 0
+            if unfilled:
+                raise SwapCutoverRefused(
+                    f'cutover refused: {unfilled} current rows have no'
+                    ' pending vector; backfill is incomplete')
+            cur.execute(
+                f'update {schema}.insights set embedding_model = %s'
+                ' where embedding_pending is not null',
+                (model,))
+            cur.execute(
+                f'drop index if exists'
+                f' {schema}.{canonical_idx} cascade')
+            cur.execute(
+                f'alter table {schema}.insights'
+                f' drop column embedding')
+            cur.execute(
+                f'alter table {schema}.insights'
+                f' rename column embedding_pending to embedding')
+            cur.execute(
+                f'alter index if exists {schema}.{pending_idx}'
+                f' rename to {canonical_idx}')
+    except _psycopg.Error as exc:
+        raise BackendError(f'postgres query failed: {exc}') from exc
 
 
 def _swap_abort_pg(dsn: str, schema: str) -> None:
@@ -1904,7 +1902,7 @@ class PostgresMigrator(Migrator):
                 raise MigrateError(
                     f'store {store!r} has an embed swap in flight'
                     f' (state={swap_row[0]!r});'
-                    f' {swap_remedy(store, swap_row[0])}')
+                    f' {swap_remedy(store)}')
 
     def preflight_target(self, store: str) -> None:
         sanitize_identifier(store)

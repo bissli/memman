@@ -162,9 +162,9 @@ class TestReembed:
 
         Mutation: The row match test in _reembed_one_store comparing the wrong
             field, so matching rows are re-embedded; or the final write leaving
-            state in_progress or a stale cursor.
+            state in_progress.
         Oracle: Two seeded rows: total_scanned 2, total_reembedded 0, meta
-            state idle, cursor empty.
+            state idle.
         """
         data_dir = str(tmp_path / 'memman')
         sdir = store_dir(data_dir, 'default')
@@ -195,8 +195,6 @@ class TestReembed:
             assert stored is not None
             assert stored.model == 'voyageai/voyage-4-lite'
             assert get_meta(db, 'embed_reembed_state') == 'idle'
-            assert (
-                (get_meta(db, 'embed_reembed_cursor') or '') == '')
         finally:
             db.close()
 
@@ -660,15 +658,15 @@ class TestReembed:
         assert result.exit_code != 0
         assert 'fake provider down' in result.output
 
-    def test_resumable_from_cursor(
+    def test_a_stored_cursor_skips_no_row(
             self, tmp_path, _scheduler_stopped, monkeypatch):
-        """Verify reembed resumes past the stored cursor.
+        """Verify an unfinished sweep is rescanned from the start.
 
-        State is pre-seeded to in_progress with the cursor at the first row.
+        State is pre-seeded to in_progress with a cursor at the first row.
 
-        Mutation: Ignoring the stored cursor, or resetting it, so the first row
-            is re-embedded.
-        Oracle: The stub client saw only the text `beta`.
+        Mutation: Starting after a stored cursor, which another target model
+            may have left.
+        Oracle: The stub client saw both texts.
         """
         data_dir = str(tmp_path / 'memman')
         sdir = store_dir(data_dir, 'default')
@@ -704,7 +702,88 @@ class TestReembed:
         result = _invoke([
             '--data-dir', data_dir, 'embed', 'reembed'])
         assert result.exit_code == 0, result.output
-        assert embed_calls == ['beta']
+        assert embed_calls == ['alpha', 'beta']
+
+    def test_an_interrupted_sweep_reaches_a_row_that_sorts_first(
+            self, tmp_path, _scheduler_stopped, monkeypatch):
+        """Verify a rerun converts a row stored after the interrupted run.
+
+        Mutation: The rerun starting after the last id the first run
+            converted, so a smaller new id keeps its old vector.
+        Oracle: All three rows, `a0` included, name the target model.
+        """
+        data_dir = str(tmp_path / 'memman')
+        sdir = store_dir(data_dir, 'default')
+        db = open_db(sdir)
+        try:
+            _seed_row_with_embedding(db, id='r1', content='alpha',
+                                     model='old-model')
+            _seed_row_with_embedding(db, id='r2', content='beta',
+                                     model='old-model')
+        finally:
+            db.close()
+
+        calls = []
+
+        class _StubClient:
+            model = 'voyage-3-lite'
+            dim = 512
+
+            def available(self):
+                return True
+
+            def embed(self, text):
+                calls.append(text)
+                if len(calls) == 2:
+                    raise RuntimeError('embed outage')
+                return [0.0] * 512
+
+            def unavailable_message(self):
+                return 'down'
+
+        monkeypatch.setattr('memman.cli.get_client', _StubClient)
+        stopped = _invoke(['--data-dir', data_dir, 'embed', 'reembed'])
+        assert str(stopped.exception) == 'embed outage', stopped.output
+        db = open_db(sdir)
+        try:
+            _seed_row_with_embedding(db, id='a0', content='gamma',
+                                     model='old-model')
+        finally:
+            db.close()
+
+        result = _invoke(['--data-dir', data_dir, 'embed', 'reembed'])
+
+        assert result.exit_code == 0, result.output
+        db = open_db(sdir)
+        try:
+            models = dict(db._query(
+                'select id, embedding_model from insights').fetchall())
+        finally:
+            db.close()
+        assert models == dict.fromkeys(['a0', 'r1', 'r2'], 'voyage-3-lite')
+
+    def test_dry_run_counts_every_stale_row(self, tmp_path):
+        """Verify --dry-run counts the rows a real run would embed.
+
+        Mutation: Counting a row only after it is embedded, which reports
+            zero on every dry run.
+        Oracle: Three rows seeded on another model.
+        """
+        data_dir = str(tmp_path / 'memman')
+        db = open_db(store_dir(data_dir, 'default'))
+        try:
+            for rid in ('r1', 'r2', 'r3'):
+                _seed_row_with_embedding(db, id=rid, model='old-model')
+        finally:
+            db.close()
+
+        result = _invoke([
+            '--data-dir', data_dir, 'embed', 'reembed', '--dry-run'])
+
+        assert result.exit_code == 0, result.output
+        out = json.loads(result.output)
+        assert out['stores'][0]['would_reembed'] == 3
+        assert out['total_would_reembed'] == 3
 
     def test_worker_binds_store_fingerprint(self, tmp_path, monkeypatch):
         """Verify _StoreContext binds the stored fingerprint.

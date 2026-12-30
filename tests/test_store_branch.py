@@ -2697,6 +2697,7 @@ def test_merge_and_drop_name_every_lock_holder_when_refused(mm_runner, verb):
         drain_lock.release(fd)
 
     assert result.exit_code != 0
-    assert ('a drain, store merge, store drop, migrate, backup restore or'
-            ' insights meta is running; re-run when it ends') in result.output
+    assert ('a drain, store merge, store drop, migrate, backup restore,'
+            ' insights meta, enrich, embed swap or embed reembed is running;'
+            ' re-run when it ends') in result.output
     assert Path(store_dir(data_dir, branch)).exists()

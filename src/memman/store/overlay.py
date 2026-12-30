@@ -458,9 +458,8 @@ class OverlayBackend(Backend):
     def swap_prepare(self, target_dim: int) -> None:
         self.branch.swap_prepare(target_dim)
 
-    def iter_for_swap(
-            self, cursor: str, batch: int) -> list[tuple[Id, str]]:
-        return self.branch.iter_for_swap(cursor, batch)
+    def iter_for_swap(self, batch: int) -> list[tuple[Id, str]]:
+        return self.branch.iter_for_swap(batch)
 
     def write_swap_batch(
             self, items: list[tuple[Id, list[float]]]) -> None:

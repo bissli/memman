@@ -717,9 +717,9 @@ def test_meta_refuses_at_once_while_the_drain_lock_is_held(mm_runner):
         drain_lock.release(fd)
 
     assert result.exit_code == 1
-    assert ('a drain, store merge, store drop, migrate, backup restore or'
-            ' insights meta is running; re-run when it ends'
-            ) in result.output
+    assert ('a drain, store merge, store drop, migrate, backup restore,'
+            ' insights meta, enrich, embed swap or embed reembed is running;'
+            ' re-run when it ends') in result.output
     assert _snapshot(data_dir, 'default') == before
 
 
