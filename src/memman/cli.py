@@ -1992,9 +1992,11 @@ def _resolve_queued_or_stored(
     Raises
     ------
     click.ClickException
-        When the prefix matches two queued writes, two stored rows, or
-        a queued write and a different stored row.
+        When `id` is blank, or the prefix matches two queued writes,
+        two stored rows, or a queued write and a different stored row.
     """
+    if not id.strip():
+        raise click.ClickException('the id is blank')
     # A write leaves the queue only after the drain stores it, so
     # reading the queue first finds a write stored mid-command in one
     # place or the other.

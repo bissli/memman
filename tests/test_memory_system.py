@@ -5,11 +5,13 @@ module imports.
 """
 
 import json
-import os
 import re
 import sqlite3
+import uuid
 from pathlib import Path
+from types import SimpleNamespace
 
+import memman.queue as queue_mod
 import pytest
 from tests.conftest import invoke, make_insight, parse_remember
 
@@ -787,7 +789,8 @@ class TestResolveId:
         assert result.exit_code == 0, result.output
         assert json.loads(result.output)['id'] == fact['id']
 
-    def test_ambiguous_prefix_exits_nonzero_naming_the_count(self, runner):
+    def test_ambiguous_prefix_exits_nonzero_naming_the_count(
+            self, runner, monkeypatch):
         """Verify an ambiguous prefix is refused at the CLI with its count.
 
         Mutation: first-match resolution, which shows one of the two
@@ -795,10 +798,12 @@ class TestResolveId:
         Oracle: the common prefix of two stored ids exits non-zero and
             the output names the two matches.
         """
-        first = remember(runner, 'Loki indexes labels only')
-        second = remember(runner, 'Mimir stores metrics long term')
-        prefix = os.path.commonprefix([first['id'], second['id']])
-        result = invoke(runner, ['insights', 'show', prefix])
+        ids = iter([uuid.UUID(int=(0xabcd << 112) + n) for n in (1, 3)])
+        monkeypatch.setattr(
+            queue_mod, 'uuid', SimpleNamespace(uuid4=lambda: next(ids)))
+        remember(runner, 'Loki indexes labels only')
+        remember(runner, 'Mimir stores metrics long term')
+        result = invoke(runner, ['insights', 'show', 'abcd'])
         assert result.exit_code != 0
         assert '2' in result.output
 

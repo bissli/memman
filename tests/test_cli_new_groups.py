@@ -14,6 +14,7 @@ from pathlib import Path
 import pytest
 from memman.queue import enqueue, open_queue_db, queue_db
 from memman.setup import scheduler as sch
+from memman.store.sqlite import open_sqlite_backend
 from tests.conftest import fake_subprocess, invoke
 
 
@@ -382,3 +383,22 @@ def test_queue_show_prints_the_target_and_meta(runner):
     assert row['meta'] == {'doc': 'docs/auth.md'}
     assert plain['replaced_id'] is None
     assert plain['meta'] is None
+
+
+@pytest.mark.parametrize('verb', [
+    ['forget'], ['replace'], ['insights', 'show']], ids=lambda v: v[-1])
+def test_a_blank_id_is_refused(runner, verb):
+    """Verify no id verb takes a blank id for the one row of a store.
+
+    Mutation: resolving '' as a prefix, which every id matches, so
+        `forget ""` retires the only row.
+    Oracle: exit 1, and the row still current.
+    """
+    invoke(runner, ['remember', 'the retry cap is five'])
+    text = ['the retry cap is six'] if verb == ['replace'] else []
+    result = invoke(runner, [*verb, '', *text])
+    assert result.exit_code == 1, result.output
+    assert 'the id is blank' in result.output
+    with open_sqlite_backend('default', runner[1]) as backend:
+        rows = backend.nodes.get_all_active()
+    assert [r.content for r in rows] == ['the retry cap is five']
