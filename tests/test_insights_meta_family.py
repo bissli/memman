@@ -961,20 +961,20 @@ def test_insights_meta_edit_survives_a_queued_replace_of_other_keys(
     """Verify an in-place edit reaches a successor whose replace names other keys.
 
     Mutation: refusing every queued replace with --meta, or resolving
-        the merge at enqueue so the queue row carries the old hq.
-    Oracle: hand-merged {hq: B, ticket: T}.
+        the merge at enqueue so the queue row carries the old ref.
+    Oracle: hand-merged {ref: B, ticket: T}.
     """
     runner = cross_backend_runner
     _, data_dir = runner
     parent = _store_name()
-    target = _put(data_dir, parent, 'aaaa0001', {'hq': 'A'})
+    target = _put(data_dir, parent, 'aaaa0001', {'ref': 'A'})
     successor = _queue_replace(runner, parent, target, 'ticket=T')
 
-    result = _run_meta(runner, parent, target, 'hq=B')
+    result = _run_meta(runner, parent, target, 'ref=B')
     force_drain(data_dir)
 
     assert _changed(result) == [target[:8]]
-    assert _meta_of(data_dir, parent, successor) == {'hq': 'B', 'ticket': 'T'}
+    assert _meta_of(data_dir, parent, successor) == {'ref': 'B', 'ticket': 'T'}
 
 
 @pytest.mark.no_auto_drain
@@ -982,22 +982,22 @@ def test_insights_meta_refuses_a_queued_replace_naming_its_key(
         cross_backend_runner):
     """Verify the refusal names the queued replace and the shared key.
 
-    Mutation: no key check, so the drain overwrites the edit's hq.
-    Oracle: the queued replace's id and the key hq in the text.
+    Mutation: no key check, so the drain overwrites the edit's ref.
+    Oracle: the queued replace's id and the key ref in the text.
     """
     runner = cross_backend_runner
     _, data_dir = runner
     parent = _store_name()
-    target = _put(data_dir, parent, 'aaaa0001', {'hq': 'A'})
-    queued = _queue_replace(runner, parent, target, 'hq=C')
+    target = _put(data_dir, parent, 'aaaa0001', {'ref': 'A'})
+    queued = _queue_replace(runner, parent, target, 'ref=C')
     before = _snapshot(data_dir, parent)
 
-    result = _run_meta(runner, parent, target, 'hq=B')
+    result = _run_meta(runner, parent, target, 'ref=B')
 
     assert result.exit_code == 1
     assert (
         f'queued replace {queued} in store {parent} of {target[:8]} also'
-        f' changes hq; re-run on {queued} once memman insights show'
+        f' changes ref; re-run on {queued} once memman insights show'
         f' {queued} --store {parent} prints it') in result.output
     assert _snapshot(data_dir, parent) == before
 
@@ -1014,10 +1014,10 @@ def test_where_form_refuses_a_queued_replace_naming_its_key(
     runner = cross_backend_runner
     _, data_dir = runner
     parent = _store_name()
-    target = _put(data_dir, parent, 'aaaa0001', {'hq': 'old'})
+    target = _put(data_dir, parent, 'aaaa0001', {'ref': 'old'})
     queued = _queue_replace(runner, parent, target, 'ticket=U')
 
-    result = _run_meta(runner, parent, 'ticket=T', where='hq=old')
+    result = _run_meta(runner, parent, 'ticket=T', where='ref=old')
 
     assert result.exit_code == 1, result.output
     assert f'queued replace {queued} in store {parent}' in result.output
@@ -1101,12 +1101,12 @@ def test_branch_replace_merges_onto_the_parent_rows_pairs(
 
     Mutation: the drain reading no base on the overlay, or whole-set
         replace.
-    Oracle: hand-merged {doc: d, hq: a}.
+    Oracle: hand-merged {doc: d, ref: a}.
     """
     runner = cross_backend_runner
     _, data_dir = runner
     parent = _store_name()
-    target = _put(data_dir, parent, 'aaaa0001', {'hq': 'a'})
+    target = _put(data_dir, parent, 'aaaa0001', {'ref': 'a'})
     branch = _make_branch(data_dir, parent)
     successor = _queue_replace(runner, branch, target, 'doc=d')
 
@@ -1114,4 +1114,4 @@ def test_branch_replace_merges_onto_the_parent_rows_pairs(
 
     rows, _ = _branch_state(data_dir, branch)
     assert rows[target].replaced_by == successor
-    assert rows[successor].meta == {'doc': 'd', 'hq': 'a'}
+    assert rows[successor].meta == {'doc': 'd', 'ref': 'a'}

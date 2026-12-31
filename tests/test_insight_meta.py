@@ -262,7 +262,7 @@ def test_degraded_replace_stores_only_its_own_pairs(mm_runner):
     Mutation: the base taken from the target when the link fails.
     Oracle: the replace's own {doc: d}.
     """
-    target = _stored(mm_runner, 'hq=A')
+    target = _stored(mm_runner, 'ref=A')
     successor = _queued_replace(mm_runner, target, 'doc=d')
     forget = invoke(mm_runner, ['forget', target])
     assert forget.exit_code == 0, forget.output
@@ -344,7 +344,7 @@ def test_remember_empty_value_sets_no_pair(mm_runner):
     Oracle: only doc=d, by hand.
     """
     result = invoke(mm_runner, [
-        'remember', '--meta', 'hq=', '--meta', 'doc=d',
+        'remember', '--meta', 'ref=', '--meta', 'doc=d',
         'The retry cap for batch jobs is three.'])
 
     fact = parse_remember(result, mm_runner)

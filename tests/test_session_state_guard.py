@@ -17,7 +17,7 @@ STORE_NOTHING_PHRASE = 'store nothing when the text is session state'
 
 
 def test_remember_accepts_a_meta_pointer_to_a_dotted_work_folder(mm_runner):
-    """Verify `--meta hq=.work/x/` on a lasting finding queues the row.
+    """Verify `--meta ref=.work/x/` on a lasting finding queues the row.
 
     Mutation: a guard that refuses a dot-prefixed folder, or any
         folder path, in a meta value, which blocks the pointer a
@@ -27,7 +27,7 @@ def test_remember_accepts_a_meta_pointer_to_a_dotted_work_folder(mm_runner):
     _, data_dir = mm_runner
     text = 'the retry cap is five'
 
-    result = invoke(mm_runner, ['remember', '--meta', 'hq=.work/x/', text])
+    result = invoke(mm_runner, ['remember', '--meta', 'ref=.work/x/', text])
 
     assert result.exit_code == 0, result.output
     assert queued_contents(data_dir) == [text]
