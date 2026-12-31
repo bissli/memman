@@ -1270,6 +1270,120 @@ def test_install_names_settings_when_the_write_fails(tmp_path, monkeypatch):
             data_dir=str(tmp_path / 'memman'), no_wizard=True)
 
 
+@pytest.fixture
+def claude_config(tmp_path, monkeypatch):
+    """An empty Claude Code config dir under a fake home.
+    """
+    config_dir = tmp_path / '.claude'
+    config_dir.mkdir()
+    monkeypatch.setenv('HOME', str(tmp_path))
+    return config_dir
+
+
+def _install_into(config_dir: pathlib.Path) -> None:
+    """Run the Claude Code install with no prompts.
+    """
+    claude_setup._install_claude_code(
+        {'config_dir': str(config_dir)},
+        data_dir=str(config_dir.parent / 'memman'), no_wizard=True)
+
+
+@pytest.mark.parametrize(('umask', 'before', 'after'), [
+    (0o022, 0o600, 0o600),
+    (0o077, 0o644, 0o644),
+    (0o022, None, 0o600),
+    ], ids=['private', 'shared', 'new'])
+def test_settings_keep_their_mode_across_install_and_uninstall(
+        claude_config, umask, before, after):
+    """Verify a settings rewrite keeps the file's mode under any umask.
+
+    Mutation: a temp file created at the umask's mode, so a 0600 file
+        comes back 0644; or every file forced to 0600.
+    Oracle: the mode set by hand before the install, and 0600 for a file
+        the install creates.
+    """
+    settings = claude_config / 'settings.json'
+    if before is not None:
+        settings.write_text('{"model": "opus"}')
+        settings.chmod(before)
+
+    modes = []
+    previous = os.umask(umask)
+    try:
+        _install_into(claude_config)
+        modes.append(settings.stat().st_mode & 0o777)
+        if before is not None:
+            assert claude_uninstall(str(claude_config)) == []
+            modes.append(settings.stat().st_mode & 0o777)
+    finally:
+        os.umask(previous)
+
+    assert set(modes) == {after}
+
+
+@pytest.mark.parametrize('original', [
+    {'model': 'opus'}, {}], ids=['user-key', 'memman-only'])
+def test_symlinked_settings_stay_a_link(claude_config, tmp_path, original):
+    """Verify install and uninstall write through a settings symlink.
+
+    Mutation: renaming the temp file over the link; or uninstall deleting
+        a link whose target holds memman's entries alone, which leaves
+        the hooks registered in the target.
+    Oracle: the link's own target path, and the target's text read back
+        against the settings it held before the install.
+    """
+    target = tmp_path / 'dotfiles' / 'claude-settings.json'
+    target.parent.mkdir()
+    target.write_text(json.dumps(original))
+    settings = claude_config / 'settings.json'
+    settings.symlink_to(target)
+
+    _install_into(claude_config)
+    assert settings.is_symlink()
+    assert '/hooks/memman/' in target.read_text()
+
+    assert claude_uninstall(str(claude_config)) == []
+    assert settings.is_symlink()
+    assert settings.readlink() == target
+    assert json.loads(target.read_text()) == original
+
+
+def test_dangling_settings_link_is_kept(claude_config, tmp_path):
+    """Verify a link with no target survives, and only install fills it.
+
+    Mutation: uninstall removing the link, or creating a file at a target
+        that never held memman's entries; or install replacing the link
+        with a regular file.
+    Oracle: the link, and the absent then present target.
+    """
+    target = tmp_path / 'claude-settings.json'
+    settings = claude_config / 'settings.json'
+    settings.symlink_to(target)
+
+    assert claude_uninstall(str(claude_config)) == []
+    assert settings.is_symlink()
+    assert not target.exists()
+
+    _install_into(claude_config)
+    assert settings.is_symlink()
+    assert '/hooks/memman/' in target.read_text()
+
+
+def test_failed_settings_write_leaves_no_temp_file(claude_config):
+    """Verify a write that cannot replace its target removes the temp file.
+
+    Mutation: a rename outside the cleanup, so settings.json.tmp stays
+        behind.
+    Oracle: a directory at the target path, which no file can replace, and
+        the directory listing.
+    """
+    settings = claude_config / 'settings.json'
+    settings.mkdir()
+    with pytest.raises(OSError, match=r'settings\.json'):
+        write_json_file(str(settings), {'model': 'opus'})
+    assert os.listdir(claude_config) == ['settings.json']
+
+
 def test_shipped_package_names_no_claw_host():
     """Verify no shipped file contains an openclaw or nanoclaw reference.
 

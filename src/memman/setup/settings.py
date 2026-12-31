@@ -4,8 +4,11 @@
 import json
 import os
 import re
+import stat
 from pathlib import Path
 from typing import Any
+
+from memman.setup._atomic import atomic_write_secure
 
 
 def strip_json5(s: str) -> str:
@@ -107,25 +110,49 @@ def read_json_file(path: str) -> dict:
 
 
 def write_json_file(path: str, data: dict) -> None:
-    """Write a dict to a JSON file atomically via .tmp + rename.
+    """Write a dict to a JSON file atomically, keeping its mode and link.
+
+    Parameters
+    ----------
+    path : str
+        File to write. A symlink stays, and its target takes the text. A
+        file that does not exist yet is created at mode 0600.
+    data : dict
+        JSON-serializable settings.
+
+    Raises
+    ------
+    OSError
+        The file cannot be written, and keeps its prior content.
     """
-    content = json.dumps(data, indent=2) + '\n'
-    Path(path).parent.mkdir(mode=0o755, exist_ok=True, parents=True)
-    tmp = path + '.tmp'
-    Path(tmp).write_text(content)
-    Path(tmp).replace(path)
+    target = Path(path).resolve()
+    try:
+        mode = stat.S_IMODE(target.stat().st_mode)
+    except FileNotFoundError:
+        mode = 0o600
+    atomic_write_secure(target, json.dumps(data, indent=2) + '\n', mode)
 
 
 def write_or_remove_json_file(path: str, data: dict) -> None:
     """Write the settings, or remove the file if the dict is empty.
+
+    Parameters
+    ----------
+    path : str
+        File to write or remove. A symlink is never removed: its target
+        is emptied to `{}`, and a missing target stays missing.
+    data : dict
+        JSON-serializable settings.
+
+    Raises
+    ------
+    OSError
+        The file cannot be written or removed.
     """
-    if not data:
-        try:
-            Path(path).unlink()
-        except FileNotFoundError:
-            pass
-        return
-    write_json_file(path, data)
+    if not data and not Path(path).is_symlink():
+        Path(path).unlink(missing_ok=True)
+    elif data or Path(path).exists():
+        write_json_file(path, data)
 
 
 def _contains_memman(v: Any) -> bool:
