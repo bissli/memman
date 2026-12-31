@@ -5,6 +5,8 @@ import pytest
 from memman import _http, config
 from memman.exceptions import ConfigError
 from memman.rerank import client as rerank_client
+from memman.search.recall import run_recall
+from tests.conftest import make_insight
 
 
 def _stub_session(monkeypatch, post_fn):
@@ -13,6 +15,38 @@ def _stub_session(monkeypatch, post_fn):
     monkeypatch.setitem(
         _http._SESSIONS, rerank_client.__name__,
         type('FakeClient', (), {'post': staticmethod(post_fn)})())
+
+
+def _stub_reply(monkeypatch, body):
+    """Make the endpoint answer 200 with one fixed JSON body.
+    """
+    class Resp:
+        status_code = 200
+
+        def json(self):
+            return body
+
+    _stub_session(monkeypatch, lambda *a, **kw: Resp())
+
+
+def _rows(*indexes):
+    """A reply body ranking the documents at `indexes`, best first.
+    """
+    return {'results': [
+        {'index': idx, 'relevance_score': 0.9 - 0.1 * rank}
+        for rank, idx in enumerate(indexes)]}
+
+
+BAD_REPLIES = {
+    'missing': {},
+    'null': {'results': None},
+    'empty': _rows(),
+    'one row': _rows(2),
+    'repeated': _rows(0, 0, 1),
+    'extra': _rows(0, 0, 1, 2),
+    'negative': _rows(0, 1, -1),
+    'out of range': _rows(0, 1, 3),
+    }
 
 
 @pytest.mark.no_mock_rerank
@@ -121,3 +155,53 @@ class TestRerankClient:
         _stub_session(monkeypatch, mock_post)
         with pytest.raises(RuntimeError, match='503'):
             rerank_client.Client().rerank('q', ['d1'], top_n=1)
+
+    @pytest.mark.parametrize('body', BAD_REPLIES.values(), ids=BAD_REPLIES)
+    def test_rerank_refuses_a_reply_that_is_no_full_ranking(
+            self, monkeypatch, body):
+        """A 200 reply that does not rank each document once raises.
+
+        Mutation: returning whatever rows the reply holds, or checking
+        only their number, or only the upper bound of an index.
+        Oracle: hand-written replies for three documents.
+        """
+        _stub_reply(monkeypatch, body)
+        with pytest.raises(RuntimeError, match='rerank reply'):
+            rerank_client.Client().rerank('q', ['a', 'b', 'c'], top_n=3)
+
+    @pytest.mark.parametrize(('top_n', 'indexes'), [
+        (None, (2, 0, 1)), (2, (2, 0)), (9, (2, 0, 1))])
+    def test_rerank_accepts_the_rows_top_n_asks_for(
+            self, monkeypatch, top_n, indexes):
+        """A reply holding `top_n` rows, or every document, is accepted.
+
+        Mutation: requiring one row per document whatever `top_n` says,
+        or requiring `top_n` rows of a shorter document list.
+        Oracle: hand-written replies for three documents.
+        """
+        _stub_reply(monkeypatch, _rows(*indexes))
+        out = rerank_client.Client().rerank('q', ['a', 'b', 'c'], top_n=top_n)
+        assert tuple(idx for idx, _ in out) == indexes
+
+    @pytest.mark.parametrize('body', BAD_REPLIES.values(), ids=BAD_REPLIES)
+    def test_recall_keeps_its_own_order_on_a_bad_reply(
+            self, monkeypatch, tmp_backend, body):
+        """Recall returns every row, unreranked, when the reply is bad.
+
+        Mutation: rebuilding the page from the reply alone, which drops or
+        repeats rows; or raising after some rows took a rerank score.
+        Oracle: the same recall with reranking off.
+        """
+        for i, text in enumerate([
+                'alpha shared topic', 'alpha shared row', 'alpha row']):
+            tmp_backend.nodes.insert(make_insight(id=f'rr-{i}', content=text))
+        query = 'alpha shared topic'
+        plain = run_recall(tmp_backend, query, None, 5)
+        _stub_reply(monkeypatch, body)
+
+        resp = run_recall(tmp_backend, query, None, 5, rerank=True)
+
+        assert len(plain['results']) == 3
+        assert ([(r['insight'].id, r['score']) for r in resp['results']]
+                == [(r['insight'].id, r['score']) for r in plain['results']])
+        assert resp['meta']['reranked'] is False

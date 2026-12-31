@@ -48,7 +48,9 @@ class Client:
         Raises
         ------
         RuntimeError
-            When the endpoint answers with a non-200 status.
+            When the endpoint answers with a non-200 status, or its
+            reply is not `top_n` rows (every document for None) that
+            each name a different document.
         """
         if not documents:
             return []
@@ -79,12 +81,21 @@ class Client:
             raise RuntimeError(
                 f'rerank request returned status {resp.status_code}')
         data = resp.json()
-        items = data.get('results', [])
+        items = data.get('results') or []
         trace.event(
             'rerank_response',
             status=resp.status_code,
             elapsed_ms=elapsed_ms,
             n_items=len(items),
             usage=data.get('usage'))
-        return [
+        ranked = [
             (int(d['index']), float(d['relevance_score'])) for d in items]
+        n_docs = len(documents)
+        n_asked = n_docs if top_n is None else min(top_n, n_docs)
+        valid_indexes = {idx for idx, _ in ranked if 0 <= idx < n_docs}
+        if not len(ranked) == len(valid_indexes) == n_asked:
+            raise RuntimeError(
+                f'rerank reply holds {len(ranked)} rows with'
+                f' {len(valid_indexes)} distinct valid indexes;'
+                f' expected {n_asked}')
+        return ranked

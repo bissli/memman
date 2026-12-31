@@ -184,7 +184,7 @@ Existing stores keep their recorded embedding model until an explicit [swap or r
 
 ### Reranker
 
-The reranker posts `{model, query, documents, top_n}` to `<MEMMAN_ENDPOINT>/rerank`.
+The reranker posts `{model, query, documents, top_n}` to `<MEMMAN_ENDPOINT>/rerank`. When the call fails, or the reply does not rank each requested document once, recall keeps its own order and logs a warning.
 
 | Setting                         | Default                  | Purpose                     |
 | ------------------------------- | ------------------------ | --------------------------- |
