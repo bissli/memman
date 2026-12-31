@@ -3,19 +3,38 @@
 - Fresh DBs adopt `auto_vacuum=INCREMENTAL` (mode 2).
 - `_run_per_store_maintenance` runs the oplog maintenance step and
   respects the deadline budget.
-- A row stamped attempted but not enriched is re-enriched.
+- A row stamped attempted but not enriched is re-enriched, and rows
+  that always fail do not block the others.
 """
 
 import json
 import time
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
+from types import SimpleNamespace
 from unittest.mock import MagicMock
 
 from memman.embed.fingerprint import bound_embedder
 from memman.maintenance import _run_per_store_maintenance
+from memman.migrate import MigrateInsight
+from memman.pipeline import enrich as enrich_mod
 from memman.store.model import format_timestamp
 from memman.store.node import insert_insight, stamp_enrich_attempted
 from tests.conftest import make_insight
+
+CREATED = datetime(2025, 3, 4, 5, 6, 7, tzinfo=timezone.utc)
+ATTEMPTED = datetime(2025, 6, 1, 0, 0, 0, tzinfo=timezone.utc)
+
+
+def _insert_unenriched(backend, row_id, age_rank, attempted_at=None):
+    """Insert a row with no enrichment; a higher age_rank is newer.
+    """
+    created_at = CREATED + timedelta(days=age_rank)
+    assert backend.nodes.insert_raw(MigrateInsight(
+        id=row_id, content=f'content of {row_id}', summary=None,
+        embedding=None, enrich_attempted_at=attempted_at, enriched_at=None,
+        created_at=created_at, updated_at=created_at, deleted_at=None,
+        embedding_model=None, queue_uuid=None, replaced_by=None,
+        author='alice', summary_model=None, meta=None))
 
 
 def test_fresh_db_uses_incremental_autovacuum(tmp_db):
@@ -130,3 +149,62 @@ def test_maintenance_caps_the_oplog_when_nothing_awaits_enrichment(
     _run_per_store_maintenance(ctx, 'default', time.monotonic() + 60)
 
     assert wrapped.oplog.maintenance_step.called
+
+
+def test_failing_rows_do_not_starve_healthy_rows(backend, monkeypatch):
+    """Verify rows that always fail leave room for the rows behind them.
+
+    Mutation: the stranded query sorted by `created_at` alone, which
+        re-queues the same failing rows every pass, or the re-queue not
+        reduced by the pending count, which puts older failing rows ahead
+        of the waiting newer one.
+    Oracle: `enriched_at` of the stranded and the pending healthy row
+        after three passes, one more than the rotation needs.
+    """
+    for rank in range(3):
+        _insert_unenriched(
+            backend, f'fail-{rank}', rank,
+            attempted_at=ATTEMPTED + timedelta(minutes=rank))
+    _insert_unenriched(
+        backend, 'healthy-stranded', 3,
+        attempted_at=ATTEMPTED + timedelta(minutes=3))
+    _insert_unenriched(backend, 'healthy-pending', 4)
+
+    def enrich_or_fail(insight, llm_client):
+        if insight.id.startswith('fail-'):
+            raise RuntimeError('enrichment down')
+        return {'summary': 'a summary'}
+
+    monkeypatch.setattr(enrich_mod, 'enrich_with_llm', enrich_or_fail)
+    ctx = SimpleNamespace(backend=backend, ec=bound_embedder(backend))
+
+    for _ in range(3):
+        _run_per_store_maintenance(ctx, 'default', time.monotonic() + 60)
+
+    unenriched = [
+        row_id for row_id in ('healthy-stranded', 'healthy-pending')
+        if backend.nodes.get_raw(row_id).enriched_at is None
+        ]
+    assert unenriched == []
+
+
+def test_full_pending_set_requeues_no_stranded_row(backend, monkeypatch):
+    """Verify a pass with more pending rows than it can take resets none.
+
+    Mutation: the re-queue limit left without its floor of 0, which
+        SQLite reads as no limit, or a re-queue that ignores the
+        pending count.
+    Oracle: the stranded row's own `enrich_attempted_at`, unchanged.
+    """
+    _insert_unenriched(backend, 'stranded', 0, attempted_at=ATTEMPTED)
+    for rank in range(1, 6):
+        _insert_unenriched(backend, f'pending-{rank}', rank)
+    monkeypatch.setattr(
+        enrich_mod, 'enrich_with_llm',
+        lambda insight, llm_client: {'summary': 'a summary'})
+    ctx = SimpleNamespace(backend=backend, ec=bound_embedder(backend))
+
+    _run_per_store_maintenance(ctx, 'default', time.monotonic() + 60)
+
+    stranded = backend.nodes.get_raw('stranded')
+    assert stranded.enrich_attempted_at == ATTEMPTED

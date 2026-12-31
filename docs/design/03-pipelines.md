@@ -73,7 +73,7 @@ Queue retries wait 60, 120, 240, and 480 seconds. After five failed attempts, th
 Maintenance runs when at least 30 seconds remain in the drain's timeout:
 
 - Delete completed queue entries older than 60 seconds and drain history older than seven days.
-- For each store where this drain completed an entry, trim operation logs older than 180 days (`OPLOG_RETENTION_DAYS`), make up to three stranded memories eligible for enrichment (`MAINTENANCE_REENRICH_MAX`), and enrich up to three pending memories (`MAINTENANCE_ENRICH_PENDING_MAX`).
+- For each store where this drain completed an entry, trim operation logs older than 180 days (`OPLOG_RETENTION_DAYS`), then make stranded memories pending again until three are pending (`MAINTENANCE_REENRICH_MAX`), and enrich up to three pending memories (`MAINTENANCE_ENRICH_PENDING_MAX`). The stranded memory with the oldest attempt goes first, so one that always fails does not block the others.
 - Unless the time budget is spent, end each store's pass with the operation-log cap, which retains the newest 5,000 entries (`MAX_OPLOG_ENTRIES`), and on SQLite one incremental-vacuum step.
 
 A store with no completed entry in the drain gets no store maintenance. Its stranded memories wait for a later write or an explicit [re-enrichment](../USAGE.md#re-enrichment).

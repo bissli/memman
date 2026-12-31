@@ -5,7 +5,8 @@ Steps:
 2. `queue.purge_worker_runs` -- prune the heartbeat ledger.
 3. Per store where the drain completed a row:
    - Trim the oplog by age.
-   - Re-queue stranded (attempted but unenriched) rows.
+   - Re-queue stranded (attempted but unenriched) rows while fewer
+     than `MAINTENANCE_REENRICH_MAX` rows are pending.
    - `enrich_pending` with a small batch cap so a backlog of pending
      enrichments cannot blow the maintenance budget.
    - Run the oplog maintenance step.
@@ -106,24 +107,25 @@ def _run_per_store_maintenance(
         return
 
     try:
-        stranded = ctx.backend.nodes.get_unenriched_attempted_ids(
-            limit=MAINTENANCE_REENRICH_MAX)
-        if stranded:
-            ctx.backend.nodes.reset_for_rebuild(stranded)
-            logger.debug(
-                f'maintenance: re-queued {len(stranded)} stranded'
-                f' (attempted-but-unenriched) rows in {store_name!r}')
-    except Exception:
-        logger.exception(
-            f'maintenance: re-queue stranded rows failed for'
-            f' {store_name!r}')
-
-    try:
         pending = ctx.backend.nodes.count_pending_enrich()
     except Exception:
         logger.exception(
             f'maintenance: count_pending_enrich failed for {store_name!r}')
         return
+    if pending < MAINTENANCE_REENRICH_MAX:
+        try:
+            stranded = ctx.backend.nodes.get_unenriched_attempted_ids(
+                limit=MAINTENANCE_REENRICH_MAX - pending)
+            if stranded:
+                ctx.backend.nodes.reset_for_rebuild(stranded)
+                pending += len(stranded)
+                logger.debug(
+                    f'maintenance: re-queued {len(stranded)} stranded'
+                    f' (attempted-but-unenriched) rows in {store_name!r}')
+        except Exception:
+            logger.exception(
+                f'maintenance: re-queue stranded rows failed for'
+                f' {store_name!r}')
     if pending > 0:
         try:
             processed = enrich_pending(

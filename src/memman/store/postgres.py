@@ -804,7 +804,7 @@ select id from {s}.insights
 where enriched_at is null
   and enrich_attempted_at is not null
   and deleted_at is null and replaced_by is null
-order by created_at asc
+order by enrich_attempted_at asc, created_at asc
 limit %s
 """)
         with self._conn.cursor() as cur:

@@ -575,7 +575,7 @@ def count_pending_enrich(db: 'DB') -> int:
 
 
 def get_unenriched_attempted_ids(db: 'DB', limit: int) -> list[str]:
-    """Return IDs of attempted-but-unenriched insights, oldest first.
+    """IDs of attempted-but-unenriched insights, oldest attempt first.
 
     Such a row carries `enrich_attempted_at`, so the pending-enrich
     path skips it, but no `enriched_at`.
@@ -585,7 +585,7 @@ select id from insights
 where enriched_at is null
   and enrich_attempted_at is not null
   and deleted_at is null and replaced_by is null
-order by created_at asc
+order by enrich_attempted_at asc, created_at asc
 limit ?
 """
     rows = db._query(sql, (limit,)).fetchall()

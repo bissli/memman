@@ -334,6 +334,8 @@ class NodeStore(Protocol):
 
     def get_unenriched_attempted_ids(self, *, limit: int) -> list[Id]:
         """Ids of stranded active insights: attempted, never enriched.
+
+        The oldest attempt comes first, and `created_at` breaks a tie.
         """
         ...
 
