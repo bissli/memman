@@ -1313,6 +1313,7 @@ def scheduler_serve(ctx: click.Context, interval: int | None,
       3. 60 (the documented default)
     """
     from memman import trace
+    from memman.llm.client import reset_client_cache
     from memman.setup.scheduler import STATE_STOPPED, clear_serve_interval
     from memman.setup.scheduler import read_state, write_serve_interval
 
@@ -1373,6 +1374,8 @@ def scheduler_serve(ctx: click.Context, interval: int | None,
         last_check = None
         while True:
             config.reset_file_cache()
+            reset_client_cache()
+            _ec_registry.reset_client_cache()
             if read_state() == STATE_STOPPED:
                 logger.info('scheduler serve: state=STOPPED, exiting')
                 break

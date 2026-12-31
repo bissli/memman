@@ -66,7 +66,7 @@ class TestGetFor:
             it, so racing threads each run the constructor and `prepare()`.
         Oracle: call counters that must read 1 after 8 threads.
         """
-        registry.reset_for_tests()
+        registry.reset_client_cache()
 
         prepare_calls = 0
         factory_calls = 0

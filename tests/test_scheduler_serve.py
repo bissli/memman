@@ -16,6 +16,8 @@ import memman.cli as cli_mod
 import pytest
 from click.testing import CliRunner
 from memman.cli import cli
+from memman.embed import registry
+from memman.llm.client import get_llm_client
 from memman.setup import scheduler as sched_mod
 from tests.conftest import _create_seeded_store
 
@@ -180,6 +182,43 @@ def test_serve_interval_zero_idle_backoff(runner, monkeypatch):
     assert elapsed >= 0.2, (
         f'expected >=200ms wall (2x100ms backoff between 3 drains);'
         f' got {elapsed:.3f}s - backoff missing')
+
+
+def test_serve_applies_a_changed_model_and_key_on_the_next_pass(
+        runner, monkeypatch, env_file):
+    """Verify a model and a key set between passes reach the next pass.
+
+    Mutation: serve resetting the file cache alone, so the LLM client or
+        the embed client built in the first pass serves every later one.
+    Oracle: the hand-set model and key, read off the clients each of two
+        passes resolves.
+    """
+    monkeypatch.setattr(sched_mod, 'read_state',
+                        lambda: sched_mod.STATE_STARTED)
+    env_file('MEMMAN_LLM_MODEL', 'model/first')
+    env_file('MEMMAN_API_KEY', 'key-first')
+    seen = []
+
+    def _recording_drain(*args, **kwargs):
+        seen.append((
+            get_llm_client().model,
+            registry.get_for('model/embed', 3)._api_key))
+        env_file('MEMMAN_LLM_MODEL', 'model/second')
+        env_file('MEMMAN_API_KEY', 'key-second')
+        if len(seen) == 2:
+            cli_mod._request_stop()
+        return {'claimed': 0, 'processed': 0, 'failed': 0}
+
+    monkeypatch.setattr(cli_mod, '_drain_queue', _recording_drain)
+
+    r, data_dir = runner
+    result = r.invoke(
+        cli,
+        ['--data-dir', data_dir, 'scheduler', 'serve', '--interval', '0'])
+
+    assert result.exit_code == 0, result.output
+    assert seen == [
+        ('model/first', 'key-first'), ('model/second', 'key-second')]
 
 
 @pytest.mark.no_auto_drain

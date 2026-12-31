@@ -282,7 +282,7 @@ def get_llm_client() -> MemmanLLMClient:
 
 
 def reset_client_cache() -> None:
-    """Drop the cached client. Used by tests that swap env vars.
+    """Drop the cached client, so the next call builds a new one.
     """
     global _CLIENT
     _CLIENT = None

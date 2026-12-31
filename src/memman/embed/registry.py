@@ -4,9 +4,9 @@
 constructor raises `ConfigError` (missing endpoint or key), it returns
 a `_PlaceholderEmbedder`, so a process can still open stores.
 
-The result is cached per model for the process lifetime, so the
+The result is cached per model until `reset_client_cache()`, so the
 constructor and `prepare()` (which probes the network) run once per
-model.
+model in a drain.
 """
 
 import threading
@@ -20,7 +20,7 @@ _GET_FOR_CACHE: dict[str, EmbeddingProvider] = {}
 
 
 def get_for(model: str, dim: int = 0) -> EmbeddingProvider:
-    """Embed client bound to `model`, built and prepared once per process.
+    """Embed client bound to `model`, built and prepared on the first call.
 
     Parameters
     ----------
@@ -60,11 +60,8 @@ def get_for(model: str, dim: int = 0) -> EmbeddingProvider:
         return client
 
 
-def reset_for_tests() -> None:
-    """Drop the cached entries.
-
-    The autouse fixture in `tests/conftest.py` calls this between
-    tests so credential-missing flows stay reproducible.
+def reset_client_cache() -> None:
+    """Drop every cached client, so the next `get_for` builds a new one.
     """
     with _GET_FOR_LOCK:
         _GET_FOR_CACHE.clear()

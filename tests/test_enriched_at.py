@@ -7,6 +7,8 @@ from unittest.mock import MagicMock
 import pytest
 from memman import cli as memman_cli
 from memman import drain_lock
+from memman.embed import registry
+from memman.embed.client import Client
 from memman.embed.fingerprint import bound_embedder
 from memman.pipeline import enrich as enrich_mod
 from memman.pipeline.enrich import enrich_pending
@@ -154,9 +156,10 @@ class TestEnrichedAtOnEnrichPending:
             self, tmp_db, tmp_backend):
         """Verify an embed that cannot run leaves a vectorless row unstamped.
 
-        Mutation: stamping whenever the enrichment returned, so an
-            embedder whose probe failed mid-outage stamps the row with
-            no vector, and the stranded-row sweep never revisits it.
+        Mutation: a missing embed credential ending the pass, or
+            stamping whenever the enrichment returned, so the row is
+            stamped with no vector and the stranded-row sweep never
+            revisits it.
         Oracle: the row's enriched_at, beside its
             enrich_attempted_at, which the pass does set.
         """
@@ -168,12 +171,11 @@ class TestEnrichedAtOnEnrichPending:
         mock_llm = MagicMock()
         mock_llm.model = 'test-llm'
         mock_llm.complete.return_value = '{"summary": "s"}'
-        unavailable = MagicMock()
-        unavailable.available.return_value = False
+        no_credential = registry._PlaceholderEmbedder('model/a', 'no key')
 
         enrich_pending(
             tmp_backend, llm_client=mock_llm,
-            embed_client=unavailable)
+            embed_client=no_credential)
 
         row = tmp_db._conn.execute(
             'select enrich_attempted_at, enriched_at from insights'
@@ -211,6 +213,41 @@ class TestEnrichedAtOnEnrichPending:
         after = tmp_db._conn.execute(
             "select embedding from insights where id = 'nv-1'").fetchone()
         assert after[0] is not None
+
+    @pytest.mark.no_mock_embed
+    def test_embedder_that_recovers_serves_the_next_pass(
+            self, tmp_db, tmp_backend, monkeypatch):
+        """Verify one failed embed does not disable the embedder for good.
+
+        Mutation: gating the embed on `available()`, which remembers a
+            failed probe, so every later pass on that client pays for an
+            enrichment and stores no vector.
+        Oracle: the row's enriched_at after a second pass on the same
+            client, whose first embed call alone raises.
+        """
+        _insert_pending(tmp_db, 'rc-1', 'recovering endpoint content')
+        embed_calls = []
+
+        def _fail_first(self, text):
+            embed_calls.append(text)
+            if len(embed_calls) == 1:
+                raise RuntimeError('endpoint down')
+            return [0.5, 0.25]
+
+        monkeypatch.setattr(Client, 'embed', _fail_first)
+        client = Client('model/a')
+        mock_llm = MagicMock()
+        mock_llm.model = 'test-llm'
+        mock_llm.complete.return_value = '{"summary": "s"}'
+
+        enrich_pending(
+            tmp_backend, llm_client=mock_llm, embed_client=client)
+        assert tmp_backend.nodes.get_raw('rc-1').enriched_at is None
+        tmp_backend.nodes.reset_for_rebuild(['rc-1'])
+        enrich_pending(
+            tmp_backend, llm_client=mock_llm, embed_client=client)
+
+        assert tmp_backend.nodes.get_raw('rc-1').enriched_at is not None
 
 
 @pytest.mark.scheduler_stopped

@@ -155,10 +155,10 @@ def _isolate_env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
     if 'no_default_env' not in request.keywords:
         _write_default_env_file(data_dir, real_secrets=real_secrets or None)
     config.reset_file_cache()
-    _embed_registry.reset_for_tests()
+    _embed_registry.reset_client_cache()
     yield
     config.reset_file_cache()
-    _embed_registry.reset_for_tests()
+    _embed_registry.reset_client_cache()
 
 
 _TEST_MOCK_SECRETS = {

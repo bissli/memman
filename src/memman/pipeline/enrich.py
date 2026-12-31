@@ -180,9 +180,7 @@ def enrich_pending(
         new_vec_model = ''
         # Embeds on any enrichment: a row the write stored without a
         # vector gets one only here.
-        if (enrichment
-                and embed_client is not None
-                and embed_client.available()):
+        if enrichment and embed_client is not None:
             try:
                 new_vec = embed_client.embed(insight.content)
                 new_vec_model = embed_client.model or ''
