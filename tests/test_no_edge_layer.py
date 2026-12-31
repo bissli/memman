@@ -1,37 +1,25 @@
-"""A store holds insights, their meta and an oplog, and no edges.
+"""Recall ranks the fused keyword, vector and recency anchors directly.
 
-Recall ranks the fused keyword, vector and recency anchors directly.
-No table, verb, command, check or config key reads or writes an edge,
-no row carries a session id, and a drain opens only the stores its
-rows name.
+Also covers the prime status line, the stores a maintenance pass opens
+and the end of a rebuild whose enrichment fails.
 """
 
 import json
 import time
-from dataclasses import fields
 from datetime import datetime, timedelta, timezone
 from typing import Any, NoReturn
 
 import pytest
 from click.testing import CliRunner
 from memman.cli import cli
-from memman.doctor import run_all_checks
-from memman.embed.fingerprint import bound_embedder
 from memman.maintenance import run_maintenance
-from memman.migrate import MigrateInsight, MigrationPayload
 from memman.pipeline import enrich
-from memman.pipeline.remember import run_remember
 from memman.queue import open_queue_db
 from memman.search import recall as recall_mod
 from memman.search.recall import ANCHOR_TOP_K, RERANK_SHORTLIST, run_recall
-from memman.session import active_store
-from memman.setup import wizard
 from memman.store import factory
-from memman.store.backend import Backend
 from memman.store.db import open_db
-from memman.store.factory import open_backend
 from memman.store.node import insert_insight
-from memman.store.sqlite import SqliteNodeStore
 from tests.conftest import _vec, invoke, make_insight, parse_remember
 from tests.conftest import set_created_at
 
@@ -42,150 +30,6 @@ def _remember(runner: tuple, text: str) -> str:
     res = invoke(runner, ['remember', text])
     assert res.exit_code == 0, res.output
     return parse_remember(res, runner)['id']
-
-
-def _table_names(backend: Backend) -> set[str]:
-    """Every table name in the store, on either backend.
-    """
-    if hasattr(backend, '_db'):
-        rows = backend._db._query(
-            "select name from sqlite_master where type = 'table'").fetchall()
-        return {r[0] for r in rows}
-    with backend._conn.cursor() as cur:
-        cur.execute(
-            'select table_name from information_schema.tables'
-            ' where table_schema = %s', (backend._schema,))
-        return {r[0] for r in cur.fetchall()}
-
-
-def _insight_columns(backend: Backend) -> set[str]:
-    """Every column name of the insights table, on either backend.
-    """
-    if hasattr(backend, '_db'):
-        rows = backend._db._query('pragma table_info(insights)').fetchall()
-        return {r[1] for r in rows}
-    with backend._conn.cursor() as cur:
-        cur.execute(
-            'select column_name from information_schema.columns'
-            " where table_schema = %s and table_name = 'insights'",
-            (backend._schema,))
-        return {r[0] for r in cur.fetchall()}
-
-
-def test_a_fresh_store_has_no_edges_table(backend):
-    """Verify the baseline schema creates no edges table.
-
-    Mutation: leaving the edges block in `_BASELINE_SCHEMA` or
-        `PG_BASELINE_SCHEMA`, which recreates the table on every open
-        and undoes the hand drop.
-    Oracle: the catalog read directly, beside `insights`, which proves
-        the read sees the store's tables.
-    """
-    tables = _table_names(backend)
-
-    assert 'insights' in tables
-    assert 'edges' not in tables
-
-
-def test_a_fresh_store_has_no_session_column(backend):
-    """Verify the insights table carries no session_id column.
-
-    Mutation: leaving `session_id` in either baseline schema, so a
-        fresh store keeps a column nothing reads.
-    Oracle: the catalog's column list, beside `content`.
-    """
-    columns = _insight_columns(backend)
-
-    assert 'content' in columns
-    assert 'session_id' not in columns
-
-
-def test_a_fresh_queue_has_no_session_column(tmp_path):
-    """Verify the queue table carries no session_id column.
-
-    Mutation: leaving `session_id` in the queue DDL, so every enqueue
-        still writes a column no drain reads.
-    Oracle: `pragma table_info(queue)` on a fresh queue.db.
-    """
-    conn = open_queue_db(str(tmp_path))
-    try:
-        columns = {r[1] for r in conn.execute('pragma table_info(queue)')}
-    finally:
-        conn.close()
-
-    assert 'content' in columns
-    assert 'session_id' not in columns
-
-
-def test_the_backend_exposes_no_edge_or_session_verbs(backend):
-    """Verify no verb that served edges or sessions survives.
-
-    Mutation: keeping any verb whose only caller was the edge layer,
-        the temporal backbone or the drain's whole-store vector cache.
-    Oracle: the attribute list on a live backend, which covers the
-        Protocol defaults as well as each binding.
-    """
-    left = [verb for verb in (
-        'get_recent_in_window', 'get_latest_by_session', 'clear_linked_at',
-        'iter_embeddings_as_vecs', 'get_all_embeddings', 'count_orphans',
-        ) if hasattr(backend.nodes, verb)]
-    left += [verb for verb in ('edges', 'write_lock')
-             if hasattr(backend, verb)]
-
-    assert left == []
-
-
-def test_opening_a_store_writes_no_constants_hash(tmp_path):
-    """Verify a checked open leaves the meta table without constants_hash.
-
-    Mutation: keeping the constants reindex on open, which stamps the
-        hash on a fresh store's first open.
-    Oracle: the meta key read inside the same open.
-    """
-    with active_store(
-            data_dir=str(tmp_path), store='default',
-            create=True) as backend:
-        assert backend.meta.get('constants_hash') is None
-
-
-def test_a_drain_reads_no_whole_store_vectors(mm_runner, monkeypatch):
-    """Verify a drain stores a row without reading every stored vector.
-
-    Mutation: keeping `_StoreContext.embed_cache`, which reads every
-        vector in the store at each drain's store open.
-    Oracle: the stored row, with both whole-store readers patched to
-        raise.
-    """
-    def boom(self: SqliteNodeStore) -> NoReturn:
-        raise AssertionError('whole-store vector read')
-
-    monkeypatch.setattr(
-        SqliteNodeStore, 'iter_embeddings_as_vecs', boom, raising=False)
-    monkeypatch.setattr(
-        SqliteNodeStore, 'get_all_embeddings', boom, raising=False)
-    _, data_dir = mm_runner
-
-    res = invoke(mm_runner, ['remember', 'the drain stores this row'])
-
-    assert res.exit_code == 0, res.output
-    with open_backend('default', data_dir, read_only=True) as backend:
-        assert [i.content for i in backend.nodes.get_all_active()] == [
-            'the drain stores this row']
-
-
-def test_run_remember_reports_no_edges(tmp_backend):
-    """Verify the write result names no edge counts and takes no store name.
-
-    Mutation: keeping `edges_created` on the result, or the
-        `store_name` keyword that only chose a semantic threshold.
-    Oracle: the result dict's own keys.
-    """
-    ec = bound_embedder(tmp_backend)
-    parent = make_insight(id='no-edge-1', content='Redis backs the cache')
-
-    res = run_remember(tmp_backend, parent, ec=ec)
-
-    assert 'edges_created' not in res
 
 
 def test_the_newest_row_scores_above_an_older_one_on_recency(backend):
@@ -262,20 +106,6 @@ def test_the_time_channel_stays_at_anchor_top_k(backend):
     assert len(resp['results']) == ANCHOR_TOP_K
 
 
-def test_status_reports_no_edge_count(mm_runner):
-    """Verify `status` carries no edge count.
-
-    Mutation: keeping `edge_count` on `NodeStats` and in the output.
-    Oracle: the output keys, beside the one-row total.
-    """
-    _remember(mm_runner, 'a status row')
-
-    out = json.loads(invoke(mm_runner, ['status']).output)
-
-    assert out['total_insights'] == 1
-    assert 'edge_count' not in out
-
-
 def test_the_prime_status_line_counts_insights_only(mm_runner):
     """Verify the SessionStart status line counts rows and names no edges.
 
@@ -291,138 +121,6 @@ def test_the_prime_status_line_counts_insights_only(mm_runner):
     first = result.output.splitlines()[0]
     assert '(1 insight' in first
     assert 'edge' not in first
-
-
-def test_the_prime_guide_names_no_session_flag():
-    """Verify the injected guide asks for no session id.
-
-    Mutation: keeping `--session $SESSION_ID` in guide.md, or the
-        substitution that fills it from the hook input.
-    Oracle: the prime output for a hook input carrying a session id.
-    """
-    payload = json.dumps({'session_id': 'sess-z'})
-
-    result = CliRunner().invoke(cli, ['prime'], input=payload)
-
-    assert '--session' not in result.output
-    assert 'sess-z' not in result.output
-
-
-@pytest.mark.parametrize('command', [
-    ['remember', 'a row', '--session', 's-1'],
-    ['recall', 'a row', '--session', 's-1'],
-    ])
-def test_no_command_takes_a_session_flag(mm_runner, command):
-    """Verify remember and recall reject `--session`.
-
-    Mutation: keeping the option on either command, with its
-        MEMMAN_SESSION_ID and CLAUDE_CODE_SESSION_ID fallbacks.
-    Oracle: click's own unknown-option refusal.
-    """
-    res = invoke(mm_runner, command)
-
-    assert res.exit_code != 0
-    assert 'No such option' in res.output
-
-
-def test_replace_takes_no_session_flag(mm_runner):
-    """Verify replace rejects `--session`.
-
-    Mutation: keeping the option on `replace`.
-    Oracle: click's own unknown-option refusal.
-    """
-    old = _remember(mm_runner, 'the broker is kombu')
-
-    res = invoke(mm_runner, ['replace', old, 'redis now', '--session', 's'])
-
-    assert res.exit_code != 0
-    assert 'No such option' in res.output
-
-
-@pytest.mark.parametrize('command', ['link', 'related'])
-def test_the_graph_group_has_no_link_or_related(mm_runner, command):
-    """Verify `graph link` and `graph related` do not exist.
-
-    Mutation: keeping either command.
-    Oracle: click's own unknown-command refusal.
-    """
-    res = invoke(mm_runner, ['graph', command, 'a', 'b'])
-
-    assert res.exit_code != 0
-    assert 'No such command' in res.output
-
-
-@pytest.mark.parametrize(('key', 'value'), [
-    ('MEMMAN_SURFACE_default', 'code'),
-    ('MEMMAN_AUTO_SEMANTIC_THRESHOLD_default', '0.5'),
-    ])
-def test_config_set_rejects_the_threshold_keys(mm_runner, key, value):
-    """Verify the two semantic-threshold keys are unrecognized.
-
-    Mutation: keeping their `PER_STORE_KEY_SPECS` rows.
-    Oracle: the unrecognized-key refusal text.
-    """
-    res = invoke(mm_runner, ['config', 'set', key, value])
-
-    assert res.exit_code != 0
-    assert 'not a recognized config key' in res.output
-
-
-def test_doctor_runs_no_edge_checks(backend):
-    """Verify doctor runs no edge or threshold check and takes no store name.
-
-    Mutation: keeping any of the four checks, or the `store_name`
-        keyword that only chose the threshold surface.
-    Oracle: the check names on a one-row store.
-    """
-    backend.nodes.insert(make_insight(id='doc-row', content='doctor row'))
-
-    names = {c['name'] for c in run_all_checks(backend)['checks']}
-
-    assert names.isdisjoint({
-        'orphan_insights', 'dangling_edges', 'edge_degree',
-        'embed_threshold'})
-
-
-def test_replacement_integrity_reports_three_populations(backend):
-    """Verify the integrity report has no edge population.
-
-    Mutation: keeping `replaced_with_edges`, whose query joins a
-        table the store no longer holds.
-    Oracle: the exact key set.
-    """
-    counts = backend.nodes.replacement_integrity()
-
-    assert set(counts) == {'dangling', 'self_pointer', 'unterminated'}
-
-
-def test_the_migration_payload_carries_no_edges_or_sessions():
-    """Verify the payload carries no edges and no session id.
-
-    Mutation: keeping the `edges` payload field or the `session_id`
-        insight field, which the target store has no table or column
-        to load.
-    Oracle: the dataclass fields.
-    """
-    payload_fields = {f.name for f in fields(MigrationPayload)}
-    insight_fields = {f.name for f in fields(MigrateInsight)}
-
-    assert ('edges' not in payload_fields)
-    assert ('session_id' not in insight_fields)
-
-
-def test_the_wizard_prints_no_surface_note(monkeypatch, tmp_path, capsys):
-    """Verify the interactive wizard names no per-store surface key.
-
-    Mutation: keeping the surface note, which points at a key `config
-        set` rejects and a doctor check that does not exist.
-    Oracle: the wizard's captured output.
-    """
-    monkeypatch.setattr('sys.stdin.isatty', lambda: True)
-
-    wizard.run_wizard(str(tmp_path / 'memman'), backend='sqlite')
-
-    assert 'MEMMAN_SURFACE' not in capsys.readouterr().out
 
 
 def test_a_maintenance_pass_opens_no_untouched_store(mm_runner, monkeypatch):

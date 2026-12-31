@@ -23,7 +23,7 @@ from memman.setup import scheduler as sch
 from memman.store.db import DB
 from memman.store.node import insert_insight, update_embedding
 from memman.store.node import update_enrichment
-from tests.conftest import make_insight
+from tests.conftest import _vec, make_insight
 
 
 def _fake_embedding(dim: int = 512) -> bytes:
@@ -187,6 +187,28 @@ class TestRunAllChecks:
             (c['name'], c['status'], c.get('detail'))
             for c in result['checks'] if c['status'] != 'pass']
         assert all(c['status'] == 'pass' for c in result['checks'])
+
+    def test_healthy_store_passes_on_either_backend(self, backend):
+        """Verify an enriched row passes every per-store check on each backend.
+
+        Mutation: a Postgres check query that fails or miscounts on a
+            store holding rows, which an empty store never runs.
+        Oracle: one row given a summary, a vector and both stamps.
+        """
+        backend.nodes.insert(make_insight(id='doc-1', content='doctor row'))
+        backend.nodes.update_enrichment(
+            'doc-1', summary='a summary', summary_model='test-llm')
+        backend.nodes.update_embedding('doc-1', _vec(1.0), 'test-model')
+        backend.nodes.stamp_enrich_attempted('doc-1')
+        backend.nodes.stamp_enriched('doc-1')
+
+        result = run_all_checks(backend)
+
+        assert result['total_active'] == 1
+        assert {c['name']: c['status'] for c in result['checks']} == dict.fromkeys(
+            ('integrity', 'enrichment_coverage', 'replacement_integrity',
+             'embedding_consistency', 'embed_fingerprint',
+             'no_stale_swap_meta'), 'pass')
 
 
 class TestEnvCompleteness:
