@@ -22,14 +22,16 @@ import abc
 import enum
 import hashlib
 import re
-from collections.abc import Iterator
+from collections.abc import Generator
 from contextlib import closing, contextmanager
 from dataclasses import dataclass
 from datetime import datetime
 from typing import Any, ClassVar, Literal
 
+from memman import extras
 from memman.drain_lock import DrainLockBusy, acquire, release
 from memman.embed.fingerprint import Fingerprint
+from memman.store.errors import ConfigError
 
 
 @dataclass
@@ -226,6 +228,20 @@ class SchemaState(enum.Enum):
     POPULATED = 'populated'
 
 
+def require_postgres_extra() -> None:
+    """Refuse a migration on a host without the postgres extra.
+
+    Raises
+    ------
+    ConfigError
+        A package of the extra is not installed.
+    """
+    if not extras.is_available('postgres'):
+        raise ConfigError(
+            'memman migrate needs the memman[postgres] extra in both'
+            ' directions')
+
+
 def preflight(dsn: str) -> dict[str, bool]:
     """Verify the target Postgres role can run the migration.
 
@@ -244,7 +260,10 @@ def preflight(dsn: str) -> dict[str, bool]:
     MigrateError
         On the first hard failure (connection refused, pgvector
         missing).
+    ConfigError
+        The postgres extra is not installed.
     """
+    require_postgres_extra()
     import psycopg
     from memman.store.postgres import _dsn_parses
 
@@ -422,7 +441,7 @@ def compare_counts(
 
 
 @contextmanager
-def held_drain_lock(data_dir: str) -> Iterator[int]:
+def held_drain_lock(data_dir: str) -> Generator[int, None, None]:
     """Acquire the shared drain.lock for the duration of the block.
     """
     try:

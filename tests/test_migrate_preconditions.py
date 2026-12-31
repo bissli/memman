@@ -7,6 +7,7 @@ destination work happens.
 
 import contextlib
 import sqlite3
+import sys
 from pathlib import Path
 from unittest.mock import patch
 
@@ -15,6 +16,7 @@ import pytest
 from memman.migrate import MigrateError
 from memman.store.db import _BASELINE_SCHEMA
 from memman.store.sqlite import SqliteMigrator
+from tests.conftest import _set_env_file_value, invoke
 
 
 def _empty_store(store_dir: Path) -> None:
@@ -211,3 +213,37 @@ def test_preflight_source_refuses_a_store_mid_reembed(
         ) if refused else contextlib.nullcontext()
     with expected:
         SqliteMigrator(str(tmp_path)).preflight_source('mid_reembed')
+
+
+@pytest.mark.parametrize(('target', 'selection'), [
+    ('postgres', ['--store', 'shop']),
+    ('sqlite', ['--store', 'shop']),
+    ('sqlite', ['--all']),
+    ], ids=['to postgres', 'to sqlite', 'all to sqlite'])
+def test_migrate_names_the_missing_postgres_extra(
+        mm_runner, monkeypatch, target, selection):
+    """Verify migrate refuses up front on a host without the extra.
+
+    Mutation: the ImportError from the first connection escaping as a
+        traceback, which on the way to SQLite also strands the
+        `migrate-*` scratch directory, or --all calling a Postgres store
+        it cannot list no store at all.
+    Oracle: psycopg hidden from import, and the data dir listed after.
+    """
+    _, data_dir = mm_runner
+    source = {'postgres': 'sqlite', 'sqlite': 'postgres'}[target]
+    if source == 'sqlite':
+        _seed_with_fingerprint_only(Path(data_dir) / 'data' / 'shop')
+    _set_env_file_value('MEMMAN_BACKEND_shop', source)
+    _set_env_file_value(
+        'MEMMAN_POSTGRES_DSN_shop', 'postgresql://u:p@127.0.0.1:1/d')
+    monkeypatch.setattr('shutil.which', lambda name: f'/usr/bin/{name}')
+    monkeypatch.setitem(sys.modules, 'psycopg', None)
+
+    result = invoke(mm_runner, [
+        'migrate', *selection, '--to', target, '--yes'])
+
+    assert isinstance(result.exception, SystemExit), result.exception
+    assert 'memman[postgres]' in result.output
+    assert 'Migration plan' not in result.output
+    assert not list(Path(data_dir).glob('migrate-*'))

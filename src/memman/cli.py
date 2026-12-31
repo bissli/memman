@@ -2608,6 +2608,31 @@ def store_create(ctx: click.Context, name: str) -> None:
     _json_out({'action': 'created', 'store': name, 'path': path})
 
 
+def _require_listed_store(name: str, data_dir: str) -> None:
+    """Refuse unless some backend lists a store of exactly this name.
+
+    Parameters
+    ----------
+    name : str
+        Store name, matched with its case.
+    data_dir : str
+        Base data directory.
+
+    Raises
+    ------
+    click.ClickException
+        No backend lists the store. For a store routed to Postgres the
+        message names a missing extra, DSN or connection as the cause.
+    """
+    if name in factory.list_stores(data_dir):
+        return
+    # A directory test ignores case on some filesystems, so it cannot
+    # confirm a SQLite name that the listing lacks.
+    if resolve_store_backend(name, data_dir) == 'sqlite':
+        raise click.ClickException(str(StoreMissingError(name)))
+    branch_mod._require_existing(name, data_dir)
+
+
 @store.command('use')
 @click.argument('name')
 @click.pass_context
@@ -2617,8 +2642,7 @@ def store_use(ctx: click.Context, name: str) -> None:
     data_dir = ctx.obj['data_dir']
     if not valid_store_name(name):
         raise click.ClickException(f'invalid store name {name!r}')
-    if name not in factory.list_stores(data_dir):
-        raise click.ClickException(str(StoreMissingError(name)))
+    _require_listed_store(name, data_dir)
     if branch_mod.read_branch_info(name, data_dir) is not None:
         raise click.ClickException(
             f'store {name!r} is a branch, and the active file routes every'
@@ -2666,8 +2690,7 @@ def store_remove(ctx: click.Context, name: str, yes: bool) -> None:
     memman store remove scratch --yes
     """  # noqa: D301, D410, D411
     data_dir = ctx.obj['data_dir']
-    if name not in factory.list_stores(data_dir):
-        raise click.ClickException(str(StoreMissingError(name)))
+    _require_listed_store(name, data_dir)
     active = read_active(data_dir)
     if name == active:
         raise click.ClickException(
@@ -3965,6 +3988,7 @@ def migrate(
     race the migration.
     """
     from memman.migrate import inspect_target_schemas, preflight
+    from memman.migrate import require_postgres_extra
     from memman.setup.scheduler import _write_env_keys
     from memman.store.postgres import PostgresMigrator, _connection
     from memman.store.postgres import _store_schema, drop_postgres_store
@@ -3992,6 +4016,8 @@ def migrate(
 
     if migrate_all:
         if target_backend == 'sqlite':
+            # `list_stores` leaves out every Postgres store without it.
+            require_postgres_extra()
             stores_all = list_stores(data_dir)
         else:
             stores_all = list_local_store_dirs(data_dir)
@@ -4254,6 +4280,7 @@ def migrate(
             '  memman doctor    # verify the postgres backend health')
         return
 
+    require_postgres_extra()
     store_dsns: dict[str, str] = {}
     for s in todo:
         dsn = resolve_store_pg_dsn(s, data_dir)

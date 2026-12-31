@@ -92,7 +92,7 @@ There are no incremental migrations, rebuild scripts, or checks for columns miss
 
 [USAGE.md](docs/USAGE.md#migration-between-sqlite-and-postgres) covers the command. Implementation details:
 
-- `memman migrate` needs `pg_dump` on the PATH in both directions.
+- `memman migrate` needs the `memman[postgres]` extra and `pg_dump` on the PATH in both directions.
 - Before migration, the command runs `select 1` against Postgres and checks for the `vector` extension and the `CREATE` privilege on the database.
 - The command holds `<data dir>/drain.lock` throughout, so a worker run cannot change the source while migration reads it.
 - Before any write, the command classifies each target schema as ABSENT, EMPTY, or POPULATED. It prints the plan with the DSN password masked and asks to proceed. `--yes` skips the question. `--dry-run` works only with `--to postgres`. An EMPTY or POPULATED target schema is dropped and recreated.

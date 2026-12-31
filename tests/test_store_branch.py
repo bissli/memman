@@ -2428,12 +2428,17 @@ def test_remember_refuses_a_postgres_store_without_the_extra(
     assert queued_contents(data_dir) == []
 
 
-def test_recall_refuses_a_postgres_store_without_the_extra(
-        mm_runner, env_file, monkeypatch):
-    """Verify recall on a host without the extra names the missing extra.
+@pytest.mark.parametrize('command', [
+    ['recall', '--store', 'pgx', 'retry cap'],
+    ['store', 'use', 'pgx'],
+    ['store', 'remove', 'pgx', '--yes'],
+    ], ids=['recall', 'store use', 'store remove'])
+def test_commands_name_the_missing_extra_of_a_postgres_store(
+        mm_runner, env_file, monkeypatch, command):
+    """Verify a command on a host without the extra names the missing extra.
 
     Mutation: the ImportError from the backend open escaping as a
-    traceback.
+    traceback, or a verb calling a store it cannot probe missing.
     Oracle: the postgres modules hidden from import.
     """
     env_file('MEMMAN_BACKEND_pgx', 'postgres')
@@ -2444,10 +2449,11 @@ def test_recall_refuses_a_postgres_store_without_the_extra(
     monkeypatch.delitem(sys.modules, 'memman.store.postgres', raising=False)
     monkeypatch.delattr('memman.store.postgres', raising=False)
 
-    result = invoke(mm_runner, ['recall', '--store', 'pgx', 'retry cap'])
+    result = invoke(mm_runner, command)
 
     assert isinstance(result.exception, SystemExit), result.exception
     assert 'memman[postgres]' in result.output
+    assert 'does not exist' not in result.output
 
 
 def test_existence_check_keeps_an_import_bug_visible(monkeypatch):
@@ -2673,6 +2679,31 @@ def test_store_use_and_remove_name_a_missing_store_alike(mm_runner, verb):
     result = invoke(mm_runner, ['store', verb, 'ghost'])
 
     assert str(StoreMissingError('ghost')) in result.output
+
+
+def test_store_remove_matches_the_exact_case_of_a_name(
+        mm_runner, monkeypatch):
+    """Verify store remove refuses the active store under another case.
+
+    Mutation: gating on a directory test, which a case-insensitive
+        filesystem answers True for `Default`, so the active-store check
+        misses and the drop deletes `default`.
+    Oracle: a directory test stubbed to ignore case, and a spy on the drop.
+    """
+    _, data_dir = mm_runner
+    invoke(mm_runner, ['store', 'create', 'default'])
+    write_active(data_dir, 'default')
+    monkeypatch.setattr(
+        'memman.store.db.store_exists',
+        lambda base, name: name.lower() == 'default')
+    dropped = []
+    monkeypatch.setattr(
+        factory, 'drop_store', lambda name, dd: dropped.append(name))
+
+    result = invoke(mm_runner, ['store', 'remove', 'Default', '--yes'])
+
+    assert dropped == []
+    assert str(StoreMissingError('Default')) in result.output
 
 
 @pytest.mark.parametrize('verb', ['merge', 'drop'])
