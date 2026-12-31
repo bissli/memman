@@ -487,7 +487,7 @@ memman migrate --all --yes               # every store, no prompt
 - The command prints a plan, with the DSN password hidden, and asks for confirmation. For `--to postgres` the plan also labels each target schema `[will create]`, `[EMPTY, will recreate]`, or `[POPULATED, will DROP CASCADE and recreate]`. `--to sqlite` refuses a store whose SQLite directory already exists.
 - The command skips a store already on the target backend and says so.
 - It refuses a store with an embedding swap in progress. The message names the fix: `memman --store <store> embed swap --resume` finishes the swap, and `--abort` discards it.
-- `--to postgres` refuses a store with a current memory whose vector width differs from the store's fingerprint, and the message names the fix: `memman --store <store> embed reembed`, which converts every SQLite store to `MEMMAN_EMBED_MODEL`. A replaced or deleted memory with such a vector migrates without the vector.
+- `--to postgres` refuses a store with an unfinished `embed reembed`, or with a current memory whose vector width differs from the store's fingerprint. The message names the fix: `memman --store <store> embed reembed`, which converts every SQLite store to `MEMMAN_EMBED_MODEL`. A replaced or deleted memory with such a vector migrates without the vector.
 - It refuses a store whose name is not a valid Postgres identifier, or skips it under `--all`, and the message names a fix, such as a portable name to create and migrate.
 - A migration in the other direction reverses the change. `memman doctor` checks the result: its `stale_post_migrate_source` check warns when SQLite files remain in a store that routes to Postgres.
 

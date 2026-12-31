@@ -129,7 +129,8 @@ class Migrator(abc.ABC):
         ------
         MigrateError
             On any precondition failure (missing store, schema
-            mismatch, broken connection, or an embed swap in flight).
+            mismatch, broken connection, an embed swap in flight, or
+            an unfinished reembed).
         """
 
     @abc.abstractmethod

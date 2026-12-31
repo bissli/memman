@@ -787,6 +787,9 @@ class SqliteMigrator(Migrator):
                 swap_state = conn.execute(
                     "select value from meta where key ="
                     " 'embed_swap_state'").fetchone()
+                reembed_state = conn.execute(
+                    "select value from meta where key ="
+                    " 'embed_reembed_state'").fetchone()
         except sqlite3.Error as exc:
             raise MigrateError(
                 f'cannot read sqlite store {store!r} at {path}:'
@@ -800,6 +803,11 @@ class SqliteMigrator(Migrator):
                 f'sqlite store {store!r} has an embed swap in'
                 f' flight (state={swap_state[0]!r});'
                 f' {swap_remedy(store)}')
+        if reembed_state and reembed_state[0] == 'in_progress':
+            raise MigrateError(
+                f'sqlite store {store!r} has an unfinished re-embed; run'
+                f' `memman --store {store} embed reembed` to finish it,'
+                f' which converts every SQLite store to MEMMAN_EMBED_MODEL')
 
     def preflight_target(self, store: str) -> None:
         sanitize_identifier(store)

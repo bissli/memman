@@ -5,6 +5,7 @@ insights and no fingerprint) is rejected with a clear error before any
 destination work happens.
 """
 
+import contextlib
 import sqlite3
 from pathlib import Path
 from unittest.mock import patch
@@ -181,3 +182,32 @@ def test_preflight_source_refuses_a_store_mid_swap(tmp_path):
         conn.close()
     with pytest.raises(MigrateError, match='embed swap'):
         SqliteMigrator(str(tmp_path)).preflight_source('mid_swap')
+
+
+@pytest.mark.parametrize(('state', 'refused'), [
+    ('in_progress', True), ('idle', False)])
+def test_preflight_source_refuses_a_store_mid_reembed(
+        tmp_path, state, refused):
+    """Verify a store partway through a re-embed is refused.
+
+    Mutation: dropping the reembed check from `preflight_source`, so rows
+        of two models reach Postgres under one fingerprint; or refusing on
+        any stored state, which blocks a store whose reembed finished.
+    Oracle: the two values `embed reembed` writes, and the command that
+        finishes the sweep.
+    """
+    sdir = tmp_path / 'data' / 'mid_reembed'
+    _seed_with_fingerprint_only(sdir)
+    conn = sqlite3.connect(str(sdir / 'memman.db'))
+    try:
+        conn.execute(
+            'insert into meta (key, value) values (?, ?)',
+            ('embed_reembed_state', state))
+        conn.commit()
+    finally:
+        conn.close()
+    expected = pytest.raises(
+        MigrateError, match='memman --store mid_reembed embed reembed'
+        ) if refused else contextlib.nullcontext()
+    with expected:
+        SqliteMigrator(str(tmp_path)).preflight_source('mid_reembed')
