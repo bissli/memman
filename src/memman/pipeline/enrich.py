@@ -192,6 +192,7 @@ def enrich_pending(
 
         with backend.transaction():
             if enrichment:
+                assert llm_client is not None
                 backend.nodes.update_enrichment(
                     insight.id, summary=enrichment.get('summary', ''),
                     summary_model=llm_client.model)

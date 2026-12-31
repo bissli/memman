@@ -200,7 +200,7 @@ def _dsn_parses(dsn: str) -> bool:
     after_userinfo = re.sub(r'^postgres(?:ql)?://(?:[^/@]*@)?', '', dsn)
     if after_userinfo != dsn and '@' in after_userinfo.split('?', 1)[0]:
         return False
-    return re.fullmatch(r'[\d,\s+]*', params.get('port', '')) is not None
+    return re.fullmatch(r'[\d,\s+]*', str(params.get('port') or '')) is not None
 
 
 def _open_connection(
@@ -356,7 +356,15 @@ _RAW_INSERT = (
     ' queue_uuid, kw_tokens, replaced_by, author, summary_model, meta')
 
 
-def _raw_values(row: MigrateInsight) -> tuple:
+def _first_value(cur: psycopg.Cursor) -> Any:
+    """First column of a query that always returns a row, such as a count.
+    """
+    row = cur.fetchone()
+    assert row is not None
+    return row[0]
+
+
+def _raw_values(row: MigrateInsight) -> tuple[Any, ...]:
     """Column values of `row` in `_RAW_INSERT` order.
 
     Parameters
@@ -367,7 +375,7 @@ def _raw_values(row: MigrateInsight) -> tuple:
 
     Returns
     -------
-    tuple
+    tuple[Any, ...]
     """
     return (
         row.id, row.content, row.summary,
@@ -476,7 +484,7 @@ where id = %s
             cur.execute(exact_sql, (id_or_prefix,))
             exact = cur.fetchone()
         if exact is not None:
-            return exact[0]
+            return str(exact[0])
         prefix_sql = self._q(
             'select id from {s}.insights'
             ' where substr(id, 1, length(%s)) = %s')
@@ -484,7 +492,7 @@ where id = %s
             cur.execute(prefix_sql, (id_or_prefix, id_or_prefix))
             rows = cur.fetchall()
         if len(rows) == 1:
-            return rows[0][0]
+            return str(rows[0][0])
         if len(rows) == 0:
             return id_or_prefix
         raise ValueError(
@@ -665,13 +673,13 @@ select count(*) from {s}.insights where deleted_at is not null
 """)
         with self._conn.cursor() as cur:
             cur.execute(active_sql)
-            total = int(cur.fetchone()[0])
+            total = int(_first_value(cur))
             cur.execute(replaced_sql)
-            replaced = int(cur.fetchone()[0])
+            replaced = int(_first_value(cur))
             cur.execute(deleted_sql)
-            deleted = int(cur.fetchone()[0])
+            deleted = int(_first_value(cur))
             cur.execute(self._q('select count(*) from {s}.oplog'))
-            oplog = int(cur.fetchone()[0])
+            oplog = int(_first_value(cur))
         return NodeStats(
             total_insights=total, replaced_insights=replaced,
             deleted_insights=deleted,
@@ -960,7 +968,7 @@ select count(*) from {self._schema}.insights
 where deleted_at is null and replaced_by is null
 """
             cur.execute(total_sql)
-            total = int(cur.fetchone()[0])
+            total = int(_first_value(cur))
         return OpLogStats(
             operation_counts=op_counts, total_active=total)
 
@@ -1710,7 +1718,7 @@ class PostgresMigrator(Migrator):
             cur.execute(
                 'select has_database_privilege(current_user,'
                 " current_database(), 'CREATE')")
-            if not bool(cur.fetchone()[0]):
+            if not _first_value(cur):
                 raise MigrateError(
                     'current postgres role lacks create schema'
                     ' privilege on the target database')

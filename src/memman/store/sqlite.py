@@ -54,7 +54,7 @@ _RAW_COLUMNS = (
     ' queue_uuid, replaced_by, author, summary_model, meta')
 
 
-def _raw_values(row: MigrateInsight) -> tuple:
+def _raw_values(row: MigrateInsight) -> tuple[Any, ...]:
     """Column values of `row` in `_RAW_COLUMNS` order, as SQLite stores them.
     """
     return (
@@ -72,7 +72,7 @@ def _raw_values(row: MigrateInsight) -> tuple:
         meta_to_json(row.meta))
 
 
-def _raw_row(r: tuple) -> MigrateInsight:
+def _raw_row(r: tuple[Any, ...]) -> MigrateInsight:
     """The row a `_RAW_COLUMNS` select returned, decoded.
     """
     return MigrateInsight(
@@ -124,13 +124,13 @@ class SqliteNodeStore(NodeStore):
             'select id from insights where id = ?',
             (id_or_prefix,)).fetchone()
         if exact is not None:
-            return exact[0]
+            return str(exact[0])
         rows = self._db._query(
             'select id from insights'
             ' where substr(id, 1, length(?)) = ?',
             (id_or_prefix, id_or_prefix)).fetchall()
         if len(rows) == 1:
-            return rows[0][0]
+            return str(rows[0][0])
         if len(rows) == 0:
             return id_or_prefix
         raise ValueError(

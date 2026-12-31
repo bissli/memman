@@ -16,6 +16,7 @@ Notes
 
 import logging
 from collections import Counter
+from operator import attrgetter
 from typing import Any
 
 from memman import trace
@@ -42,7 +43,7 @@ MIN_RERANK_TOKENS = 2
 #   turns the row as well as scaling it.
 _RERANK_WEIGHTS_RAW: tuple[float, float, float] = (0.25, 0.45, 0.15)
 
-RERANK_WEIGHTS: tuple[float, float, float] = tuple(
+RERANK_WEIGHTS: tuple[float, ...] = tuple(
     weight / sum(_RERANK_WEIGHTS_RAW) for weight in _RERANK_WEIGHTS_RAW)
 
 
@@ -150,7 +151,7 @@ def run_recall(
             anchor_map[vid] = (insights_by_id[vid], rrf_score, 'vector')
 
     time_sorted = sorted(
-        all_insights, key=lambda i: i.created_at, reverse=True)
+        all_insights, key=attrgetter('created_at'), reverse=True)
     time_limit = min(anchor_k, len(time_sorted))
     for rank in range(time_limit):
         ins = time_sorted[rank]

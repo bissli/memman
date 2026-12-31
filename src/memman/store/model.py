@@ -168,6 +168,7 @@ def insight_to_recall_line(ins: 'Insight', score: float | None) -> str:
         `[<meta>]` is `format_meta` of the row's pairs, after the cut,
         so it always prints whole; a row with no pairs ends at `text`.
     """
+    assert ins.created_at is not None
     if ins.summary.strip():
         text = ' '.join(ins.summary.split())
     else:
@@ -194,6 +195,7 @@ def insight_to_full_dict(ins: 'Insight') -> dict[str, Any]:
     `summary`, `enrich_attempted_at`, `enriched_at`, `author`, `meta`)
     appear only when populated. `queue_uuid` is omitted.
     """
+    assert ins.created_at is not None
     out: dict[str, Any] = {
         'id': ins.id,
         'content': ins.content,

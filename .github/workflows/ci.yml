@@ -33,6 +33,12 @@ jobs:
       - name: Run unit tests
         run: make test
 
+      - name: Install the Postgres extra
+        run: poetry install --extras postgres
+
+      - name: Check types
+        run: make typecheck
+
   e2e-cli:
     runs-on: ubuntu-latest
     needs: test
