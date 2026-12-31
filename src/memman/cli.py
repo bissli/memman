@@ -720,6 +720,10 @@ def cli(ctx: click.Context, data_dir: str | None, store_name: str,
         # without a data_dir read MEMMAN_DATA_DIR, so the flag must
         # land there too.
         os.environ[config.DATA_DIR] = data_dir
+    # The caller's umask comes back at exit, since a test runs the
+    # command in its own process.
+    prior_umask = os.umask(0o077)
+    ctx.call_on_close(lambda: os.umask(prior_umask))
     _configure_logging(data_dir, verbose, debug)
     ctx.ensure_object(dict)
     ctx.obj['data_dir'] = data_dir

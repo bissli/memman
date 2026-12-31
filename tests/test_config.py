@@ -1,6 +1,7 @@
 """Tests for memman.config -- variables, set command, and env-var resolver.
 """
 
+import os
 from collections.abc import Iterator
 from pathlib import Path
 
@@ -506,6 +507,26 @@ class TestConfigGet:
                   config.API_KEY])
         assert result.exit_code == 0
         assert 'secret-token-xyz' not in result.output
+
+
+def test_first_command_creates_an_owner_only_data_dir(tmp_path):
+    """Verify a command that creates the data dir makes it 0700.
+
+    Mutation: the directory created at the caller's umask, so doctor
+        fails it and another user can list it.
+    Oracle: mode 0700 under umask 022.
+    """
+    data_dir = tmp_path / 'memman_new'
+    previous = os.umask(0o022)
+    try:
+        result = CliRunner().invoke(
+            cli, ['--data-dir', str(data_dir),
+                  'config', 'set', 'MEMMAN_LOG_LEVEL', 'INFO'])
+    finally:
+        os.umask(previous)
+
+    assert result.exit_code == 0, result.output
+    assert data_dir.stat().st_mode & 0o777 == 0o700
 
 
 def test_config_models_command_removed():

@@ -3,6 +3,7 @@
 
 import json
 import logging
+import os
 import socket
 import tarfile
 from datetime import datetime
@@ -312,6 +313,33 @@ class TestBackupRestore:
         out = json.loads(result.output[result.output.index('{'):])
         assert out['action'] == 'restored'
         assert 'default' in out['restored']
+
+    def test_creates_an_owner_only_data_dir(self, mm_runner, tmp_path):
+        """Verify a restore into a missing data dir makes it 0700.
+
+        Mutation: the directory created at the caller's umask, so doctor
+            fails it and another user can list it.
+        Oracle: mode 0700 under umask 022, and the caller's umask intact
+            after the command.
+        """
+        runner, data_dir = mm_runner
+        _seed_store(data_dir)
+        bundle = json.loads(invoke(
+            mm_runner, ['backup', 'run', str(tmp_path / 'arch_m')]).output
+            )['bundle']
+        fresh = tmp_path / 'fresh_mode'
+
+        previous = os.umask(0o022)
+        try:
+            result = runner.invoke(
+                cli, ['--data-dir', str(fresh), 'backup', 'restore',
+                      bundle, '--yes'])
+        finally:
+            umask_after = os.umask(previous)
+
+        assert result.exit_code == 0, result.output
+        assert fresh.stat().st_mode & 0o777 == 0o700
+        assert umask_after == 0o022
 
 
 class TestBackupPermissions:
