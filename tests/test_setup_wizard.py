@@ -278,6 +278,37 @@ def test_run_install_rejects_flag_vs_file_conflict(tmp_path, monkeypatch):
             str(data_dir), backend='postgres', no_wizard=True)
 
 
+@pytest.mark.parametrize(('stored', 'flag', 'secrets'), [
+    ('postgresql://u:oldpw@h/db', 'postgresql://u:newpw@h/db',
+     ['oldpw', 'newpw']),
+    ('postgresql://u:old/pw@h/db', 'postgresql://u:new/pw@h/db',
+     ['old/', 'new/', '/pw']),
+    ('host=h password=oldpw', "host=h password='new pw'",
+     ['oldpw', 'new pw']),
+    ], ids=['uri', 'uri-slash', 'keyword'])
+def test_dsn_conflict_names_the_key_and_no_password(
+        tmp_path, stored, flag, secrets):
+    """Verify a --pg-dsn conflict prints neither DSN's password.
+
+    Mutation: either DSN formatted into the message, raw or through a
+        mask that misses an unencoded slash in a URI password.
+    Oracle: the hand-written password fragments, and the `config set`
+        command with its placeholder.
+    """
+    (tmp_path / config.ENV_FILENAME).write_text(
+        f'{config.DEFAULT_PG_DSN}={stored}\n')
+    config.reset_file_cache()
+
+    with pytest.raises(click.ClickException) as excinfo:
+        setup_claude.run_install(
+            str(tmp_path), backend='postgres', pg_dsn=flag, no_wizard=True)
+
+    message = excinfo.value.message
+    assert [part for part in secrets if part in message] == []
+    assert message.endswith(
+        "memman config set MEMMAN_DEFAULT_POSTGRES_DSN '<dsn>'")
+
+
 @pytest.mark.postgres
 class TestProbeDsn:
     """DSN probe correctness against a live pgvector container.

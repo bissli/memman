@@ -381,6 +381,13 @@ def _reject_flag_file_conflicts(
         existing = file_values.get(key, '').strip()
         if existing and existing != flag_value:
             env_path = config.env_file_path(data_dir)
+            if key == config.DEFAULT_PG_DSN:
+                # redact_dsn misses a URI password with an unencoded
+                # slash, so the message carries neither DSN.
+                raise click.ClickException(
+                    f'the DSN stored as {key} in {env_path} differs from'
+                    f' the flag value; refusing to silently override it.\n'
+                    f"Run: memman config set {key} '<dsn>'")
             raise click.ClickException(
                 f'{key} is already set to {existing!r} in {env_path};'
                 f' refusing to silently override with flag value'
