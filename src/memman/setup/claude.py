@@ -22,7 +22,8 @@ from memman.setup.deploy import is_asset_link, symlink_asset
 from memman.setup.detect import detect_claude_code, detect_codex
 from memman.setup.prompt import detection_line, status_error, status_ok
 from memman.setup.prompt import status_updated
-from memman.setup.scheduler import _write_env_keys, detect_scheduler
+from memman.setup.scheduler import _write_env_keys, check_interval
+from memman.setup.scheduler import detect_scheduler
 from memman.setup.scheduler import install as install_scheduler
 from memman.setup.scheduler import memman_binary_path
 from memman.setup.scheduler import uninstall as uninstall_scheduler
@@ -59,16 +60,18 @@ def check_prereqs(data_dir: str) -> dict[str, str]:
     click.ClickException
         The memman binary is missing, or the knobs fail validation.
     """
-    detect_scheduler()
+    kind = detect_scheduler()
     try:
         memman_binary_path()
     except RuntimeError as exc:
         raise click.ClickException(str(exc)) from exc
 
     try:
-        return config.collect_install_knobs(data_dir)
-    except ConfigError as exc:
+        knobs = config.collect_install_knobs(data_dir)
+        check_interval(knobs[config.INTERVAL], kind, from_key=True)
+    except (ConfigError, RuntimeError) as exc:
         raise click.ClickException(str(exc)) from exc
+    return knobs
 
 
 def claude_write_skill(config_dir: str) -> str:

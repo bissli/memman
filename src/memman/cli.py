@@ -908,7 +908,8 @@ def config_set(ctx: click.Context, key: str, value: str) -> None:
     Use this to change a persistable setting after initial install --
     switching backends, rotating an API key, updating a DSN. Install
     flags remain sticky-seed (they never override an existing file
-    value); `config set` is the explicit override path.
+    value), except `scheduler install --interval`; `config set` is the
+    explicit override path.
 
     Four shapes of key are accepted:
       * any member of `config.INSTALLABLE_KEYS`
@@ -2456,7 +2457,8 @@ def _scheduler_emit(result: dict, text_output: bool) -> None:
 @scheduler.command('install')
 @click.option('--interval', type=int, default=None,
               help=('Polling interval in seconds (min 60 for'
-                    ' systemd/launchd). Default: 60. For sub-minute'
+                    ' systemd/launchd). Default: MEMMAN_INTERVAL. Replaces'
+                    ' the stored value. For sub-minute'
                     ' intervals, use serve mode instead'
                     ' (`memman scheduler serve --interval N`).'))
 @click.option('--endpoint', type=str, default=None,
@@ -2474,12 +2476,17 @@ def scheduler_install(ctx: click.Context, interval: int | None,
     `memman install`.
     """
     from memman.setup.claude import _reject_flag_file_conflicts
-    from memman.setup.scheduler import DEFAULT_INTERVAL_SECONDS
-    from memman.setup.scheduler import _write_env_keys, install
+    from memman.setup.scheduler import _write_env_keys, check_interval
+    from memman.setup.scheduler import detect_scheduler, install
 
     data_dir = ctx.obj['data_dir']
     _reject_flag_file_conflicts(
         data_dir=data_dir, backend=None, pg_dsn=None, endpoint=endpoint)
+    if interval is not None:
+        try:
+            check_interval(interval, detect_scheduler())
+        except RuntimeError as exc:
+            raise click.ClickException(str(exc)) from exc
     if endpoint:
         _write_env_keys({config.ENDPOINT: endpoint}, data_dir=data_dir)
 
@@ -2488,14 +2495,10 @@ def scheduler_install(ctx: click.Context, interval: int | None,
     except ConfigError as exc:
         raise click.ClickException(str(exc)) from exc
 
-    seconds = interval if interval is not None else DEFAULT_INTERVAL_SECONDS
-    if seconds < 60:
-        raise click.ClickException(
-            '--interval must be at least 60 seconds for systemd/launchd.'
-            ' For sub-minute intervals, set MEMMAN_SCHEDULER_KIND=serve'
-            ' and run `memman scheduler serve --interval N` instead.')
+    if interval is not None:
+        knobs[config.INTERVAL] = str(interval)
     try:
-        result = install(data_dir, knobs, seconds)
+        result = install(data_dir, knobs)
     except RuntimeError as exc:
         raise click.ClickException(str(exc)) from exc
     _json_out(result)

@@ -37,7 +37,6 @@ STATE_FILENAME = 'scheduler.state'
 SERVE_INTERVAL_FILENAME = 'scheduler.serve_interval'
 SCHEDULER_KIND_SERVE = 'serve'
 DEBUG_STATE_FILENAME = 'debug.state'
-DEFAULT_INTERVAL_SECONDS = 60
 
 STATE_STARTED = 'started'
 STATE_STOPPED = 'stopped'
@@ -265,14 +264,59 @@ def memman_binary_path() -> str:
     return path
 
 
-def install(data_dir: str,
-            knobs: dict[str, str],
-            interval_seconds: int = DEFAULT_INTERVAL_SECONDS) -> dict:
+def check_interval(value: str | int, kind: str,
+                   from_key: bool = False) -> int:
+    """Seconds between drains, once value is legal for the scheduler.
+
+    Parameters
+    ----------
+    value : str | int
+        Interval in seconds. Zero, for a loop with no pause, is legal
+        under serve alone.
+    kind : str
+        Scheduler kind, as `detect_scheduler` returns it.
+    from_key : bool, default False
+        The value is the stored `MEMMAN_INTERVAL`, so the error names
+        that key and the command that resets it.
+
+    Returns
+    -------
+    int
+        The interval in seconds.
+
+    Raises
+    ------
+    RuntimeError
+        value is not an integer, is negative, or is under 60 on systemd
+        or launchd.
+    """
+    try:
+        seconds = int(value)
+    except ValueError:
+        problem = f'interval {value!r} is not an integer'
+    else:
+        if seconds < 0:
+            problem = f'interval {seconds}s is negative; must be >= 0'
+        elif kind in {'systemd', 'launchd'} and seconds < 60:
+            problem = (
+                f'interval {seconds}s is too short for {kind};'
+                ' minimum is 60s. To use sub-minute intervals, set'
+                ' MEMMAN_SCHEDULER_KIND=serve and run'
+                ' `memman scheduler serve --interval N`.')
+        else:
+            return seconds
+    if from_key:
+        problem = (f'{config.INTERVAL}: {problem}\n'
+                   f'Run: memman config set {config.INTERVAL} 60')
+    raise RuntimeError(problem)
+
+
+def install(data_dir: str, knobs: dict[str, str]) -> dict:
     """Install the scheduler trigger for the current environment.
 
     Writes every key in `knobs` to <data_dir>/env at mode 600 (merging
     with any existing keys) and installs the trigger that runs
-    `memman scheduler drain` at the given interval.
+    `memman scheduler drain` every `MEMMAN_INTERVAL` seconds.
 
     Trigger by environment:
       - systemd (Linux host) -> user timer + service
@@ -286,23 +330,31 @@ def install(data_dir: str,
     data_dir : str
         Data directory holding the env file.
     knobs : dict[str, str]
-        Install-time snapshot of `INSTALLABLE_KEYS` values from
-        `os.environ`. The caller omits empty values.
-    interval_seconds : int
-        Seconds between drains.
+        Install-time values of `INSTALLABLE_KEYS`, as
+        `config.collect_install_knobs` returns them. The caller omits
+        empty values. `MEMMAN_INTERVAL` is required.
 
     Returns
     -------
     dict
         Platform result with `state` (always STATE_STARTED, so install
         never leaves an installed-but-stopped state) and `env_actions`.
+
+    Raises
+    ------
+    RuntimeError
+        The host has no scheduler or no memman binary, `MEMMAN_INTERVAL`
+        is illegal for the scheduler, or the new timer does not start.
+        Only the last comes after a write.
     """
     binary = memman_binary_path()
+    kind = detect_scheduler()
+    interval_seconds = check_interval(
+        knobs[config.INTERVAL], kind, from_key=True)
 
     _enforce_data_dir_perms(data_dir)
     env_actions = _write_env_keys(knobs, data_dir=data_dir)
 
-    kind = detect_scheduler()
     if kind == 'systemd':
         result = _install_systemd(binary, data_dir, interval_seconds)
     elif kind == 'launchd':
@@ -1124,13 +1176,15 @@ def _uninstall_launchd_backup() -> dict:
 
 
 def change_interval(data_dir: str, new_seconds: int) -> dict:
-    """Rewrite the scheduler trigger with a new interval. Preserves state.
+    """Store a new interval and apply it to the trigger. Preserves state.
 
+    Every kind stores the value as `MEMMAN_INTERVAL`, which a reinstall
+    keeps.
     systemd/launchd: rewrite unit file with new interval (min 60s).
     serve: write the requested interval to the serve interval file
-    (any value >= 0; 0 means continuous mode). The running serve loop
-    reads its interval from the CLI flag, so the file write is
-    advisory until the next `memman scheduler serve` restart.
+    (any value >= 0; 0 means continuous mode). A running serve loop
+    keeps its interval until `memman scheduler serve` restarts without
+    `--interval`.
 
     Parameters
     ----------
@@ -1147,19 +1201,16 @@ def change_interval(data_dir: str, new_seconds: int) -> dict:
     Raises
     ------
     RuntimeError
-        `new_seconds` is negative, or under 60 on systemd or launchd.
+        `new_seconds` is negative, or under 60 on systemd or launchd;
+        there is no memman binary; or the timer does not start. Only the
+        last comes after a write.
     """
-    if new_seconds < 0:
-        raise RuntimeError(
-            f'interval {new_seconds}s is negative; must be >= 0')
     prior_state = read_state()
     kind = detect_scheduler()
-    if kind in {'systemd', 'launchd'} and new_seconds < 60:
-        raise RuntimeError(
-            f'interval {new_seconds}s is too short for {kind};'
-            ' minimum is 60s. To use sub-minute intervals, set'
-            ' MEMMAN_SCHEDULER_KIND=serve and run'
-            ' `memman scheduler serve --interval N`.')
+    check_interval(new_seconds, kind)
+    binary = memman_binary_path()
+    _write_env_keys_with_flock(
+        {config.INTERVAL: str(new_seconds)}, data_dir=data_dir)
     if kind == SCHEDULER_KIND_SERVE and (
             _systemd_is_enabled() or _launchd_is_loaded()):
         logging.getLogger('memman').warning(
@@ -1168,7 +1219,6 @@ def change_interval(data_dir: str, new_seconds: int) -> dict:
             ' `memman uninstall` to remove the OS timer if you intend'
             ' to use serve mode exclusively.')
     if kind == 'systemd':
-        binary = memman_binary_path()
         result = _install_systemd(binary, data_dir, new_seconds)
         if prior_state == STATE_STOPPED:
             _systemd_stop_disable(SYSTEMD_TIMER_NAME)
@@ -1180,7 +1230,6 @@ def change_interval(data_dir: str, new_seconds: int) -> dict:
             write_state(STATE_STARTED)
         return result
     if kind == 'launchd':
-        binary = memman_binary_path()
         result = _install_launchd(binary, data_dir, new_seconds)
         if prior_state == STATE_STOPPED:
             plist_path = _launchd_agent_dir() / f'{LAUNCHD_LABEL}.plist'
@@ -1199,9 +1248,8 @@ def change_interval(data_dir: str, new_seconds: int) -> dict:
         'interval_seconds': new_seconds,
         'actions': [
             f'wrote {_serve_interval_path()} = {new_seconds}',
-            ('the running serve loop reads its interval from the CLI'
-             ' flag, not this file; restart `memman scheduler serve`'
-             f' with --interval {new_seconds} to apply'),
+            ('a running serve loop keeps its interval; restart'
+             ' `memman scheduler serve` without --interval to apply'),
             ],
         }
 

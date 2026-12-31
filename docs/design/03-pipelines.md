@@ -88,7 +88,7 @@ The daily model check runs outside maintenance, so it runs even when maintenance
 | macOS                     | launchd agent                     | `max(60, interval - 20)`                            |
 | Other hosts or containers | Foreground `scheduler serve` loop | `max(10, interval - 10)`; 300 when interval is zero |
 
-The systemd/launchd interval is written into the installed unit. The serve loop takes `--interval`, then the installed `MEMMAN_INTERVAL`, then 60. It checks stopped state while waiting and exits when stopped. SIGTERM or SIGINT lets it finish the current memory before exiting successfully.
+Installation writes `MEMMAN_INTERVAL` into the systemd or launchd unit, so `config set MEMMAN_INTERVAL` takes effect at the next install. `memman scheduler interval --seconds N` stores the key and rewrites the unit at once. The serve loop takes `--interval`, then the installed `MEMMAN_INTERVAL`, then 60. It checks stopped state while waiting and exits when stopped. SIGTERM or SIGINT lets it finish the current memory before exiting successfully.
 
 ## 3.3 LLM calls
 

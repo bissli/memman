@@ -14,6 +14,7 @@ import pytest
 from click.testing import CliRunner
 from memman import config
 from memman.cli import cli
+from memman.setup import claude as claude_setup
 from memman.setup import scheduler as sch
 from memman.setup.claude import _install_claude_code
 from tests.conftest import fake_subprocess, install_env_factory
@@ -40,6 +41,7 @@ def _knobs(api_key: str = 'sk-or-test',
     base = {
         'MEMMAN_ENDPOINT': 'https://openrouter.ai/api/v1',
         'MEMMAN_API_KEY': api_key,
+        'MEMMAN_INTERVAL': '60',
         }
     base.update(extra)
     return base
@@ -115,8 +117,8 @@ class TestInstall:
 
         result = sch.install(
             data_dir=str(fake_home / '.memman'),
-            knobs=_knobs(api_key='sk-or-x'),
-            interval_seconds=600)
+            knobs=_knobs(
+                api_key='sk-or-x', MEMMAN_INTERVAL='600'))
 
         assert result['platform'] == 'systemd'
         assert result['interval_seconds'] == 600
@@ -141,8 +143,8 @@ class TestInstall:
 
         result = sch.install(
             data_dir=str(fake_home / '.memman'),
-            knobs=_knobs(api_key='sk-or-x'),
-            interval_seconds=1800)
+            knobs=_knobs(
+                api_key='sk-or-x', MEMMAN_INTERVAL='1800'))
 
         assert result['platform'] == 'launchd'
         plist = Path(result['plist_path']).read_text()
@@ -167,8 +169,8 @@ class TestInstall:
         if job == 'drain':
             result = sch.install(
                 data_dir=str(data_dir),
-                knobs=_knobs(api_key='sk-or-x'),
-                interval_seconds=1800)
+                knobs=_knobs(
+                    api_key='sk-or-x', MEMMAN_INTERVAL='1800'))
         else:
             result = sch.install_backup(str(data_dir), '0 3 * * *')
         marker = fake_home / 'evaluated'
@@ -200,8 +202,8 @@ class TestInstall:
         if job == 'drain':
             result = sch.install(
                 data_dir=str(data_dir),
-                knobs=_knobs(api_key='sk-or-x'),
-                interval_seconds=1800)
+                knobs=_knobs(
+                    api_key='sk-or-x', MEMMAN_INTERVAL='1800'))
         else:
             result = sch.install_backup(str(data_dir), '0 3 * * *')
         unit_key = 'service_path' if platform_name == 'systemd' else 'plist_path'
@@ -252,7 +254,7 @@ class TestInstall:
 
     def test_install_without_interval_uses_60s_default(
             self, fake_home, fake_binary, monkeypatch):
-        """Verify install with no interval writes a 60s timer.
+        """Verify install with no stored interval writes a 60s timer.
 
         Mutation: the default interval is dropped or differs from 60 seconds.
         Oracle: literal 60 in the result and 'OnUnitActiveSec=60s' in the
@@ -260,19 +262,115 @@ class TestInstall:
         """
         monkeypatch.setattr(sch, 'detect_scheduler', lambda: 'systemd')
         _no_subprocess(monkeypatch)
-        result = sch.install(data_dir=str(fake_home),
-                             knobs=_knobs(api_key='x'))
+        install_env_factory(fake_home, api_key='x')
+        result = sch.install(
+            data_dir=str(fake_home),
+            knobs=config.collect_install_knobs(str(fake_home)))
         assert result['interval_seconds'] == 60
         timer = Path(result['timer_path']).read_text()
         assert 'OnUnitActiveSec=60s' in timer
 
-    def test_default_interval_is_60_seconds(self):
-        """Verify DEFAULT_INTERVAL_SECONDS is 60.
+    @pytest.mark.parametrize('stored', ['30', '-1', 'hourly'])
+    def test_bad_stored_interval_stops_install_before_any_write(
+            self, stored, fake_home, fake_binary, monkeypatch):
+        """Verify `memman install` refuses a bad key and changes no file.
 
-        Mutation: the constant is raised to a slower poll.
-        Oracle: the literal 60.
+        Mutation: the key checked only where the unit is written, after
+            the hooks, settings.json and the env file.
+        Oracle: every file's text under the fake home before and after,
+            and the `config set` remedy in the output.
         """
-        assert sch.DEFAULT_INTERVAL_SECONDS == 60
+        for module in (sch, claude_setup):
+            monkeypatch.setattr(module, 'detect_scheduler', lambda: 'systemd')
+        monkeypatch.setattr(
+            claude_setup, 'memman_binary_path', lambda: '/fake/bin/memman')
+        _no_subprocess(monkeypatch)
+        data_dir = fake_home / '.memman'
+        sch.install(str(data_dir), _knobs())
+        install_env_factory(data_dir, api_key='x', MEMMAN_INTERVAL=stored)
+        settings = fake_home / '.claude' / 'settings.json'
+        settings.parent.mkdir()
+        settings.write_text('{"model": "opus"}')
+
+        def snapshot():
+            return {path: path.read_text()
+                    for path in fake_home.rglob('*') if path.is_file()}
+
+        before = snapshot()
+        result = CliRunner().invoke(cli, [
+            '--data-dir', str(data_dir),
+            'install', '--claude-code', '--no-wizard'])
+
+        assert result.exit_code == 1, result.output
+        assert 'memman config set MEMMAN_INTERVAL 60' in result.output
+        assert snapshot() == before
+
+    def test_scheduler_install_refuses_a_bad_stored_interval_unwritten(
+            self, fake_home, fake_binary, monkeypatch):
+        """Verify the scheduler install checks the key before it writes.
+
+        Mutation: the check after the env write or the unit write.
+        Oracle: the empty data dir and the absent unit dir from before
+            the call.
+        """
+        monkeypatch.setattr(sch, 'detect_scheduler', lambda: 'systemd')
+        _no_subprocess(monkeypatch)
+        data_dir = fake_home / 'data'
+        data_dir.mkdir()
+
+        with pytest.raises(RuntimeError, match='config set MEMMAN_INTERVAL'):
+            sch.install(str(data_dir), _knobs(MEMMAN_INTERVAL='30'))
+
+        assert list(data_dir.iterdir()) == []
+        assert not (fake_home / '.config' / 'systemd').exists()
+
+    def test_scheduler_install_interval_replaces_the_stored_one(
+            self, fake_home, fake_binary, monkeypatch):
+        """Verify `scheduler install --interval` sets the unit and the key.
+
+        Mutation: the flag reaching the unit alone, so the next install
+            puts the stored value back.
+        Oracle: the literal 300 in the timer and in the env file, which
+            held 60.
+        """
+        monkeypatch.setattr(sch, 'detect_scheduler', lambda: 'systemd')
+        _no_subprocess(monkeypatch)
+        data_dir = fake_home / '.memman'
+        install_env_factory(data_dir, api_key='x', MEMMAN_INTERVAL='60')
+
+        result = CliRunner().invoke(cli, [
+            '--data-dir', str(data_dir),
+            'scheduler', 'install', '--interval', '300'])
+
+        assert result.exit_code == 0, result.output
+        timer = (fake_home / '.config' / 'systemd' / 'user'
+                 / 'memman-enrich.timer').read_text()
+        assert 'OnUnitActiveSec=300s' in timer
+        env_values = config.parse_env_file(data_dir / 'env')
+        assert env_values['MEMMAN_INTERVAL'] == '300'
+
+    def test_scheduler_install_refuses_a_short_interval_unwritten(
+            self, fake_home, fake_binary, monkeypatch):
+        """Verify a refused `--interval` leaves the env file alone.
+
+        Mutation: the flag checked after it, or --endpoint, is written.
+        Oracle: the env text from before the call, and an error that
+            blames the flag's value and leaves the stored key unnamed.
+        """
+        monkeypatch.setattr(sch, 'detect_scheduler', lambda: 'systemd')
+        _no_subprocess(monkeypatch)
+        data_dir = fake_home / '.memman'
+        install_env_factory(data_dir, api_key='x', MEMMAN_INTERVAL='60')
+        before = (data_dir / 'env').read_text()
+
+        result = CliRunner().invoke(cli, [
+            '--data-dir', str(data_dir), 'scheduler', 'install',
+            '--interval', '30', '--endpoint', 'https://example.com/v1'])
+
+        assert result.exit_code == 1, result.output
+        assert 'interval 30s is too short for systemd' in result.output
+        assert 'config set' not in result.output
+        assert (data_dir / 'env').read_text() == before
 
 
 class TestDebugState:
@@ -336,28 +434,119 @@ class TestChangeInterval:
     """`sch.change_interval` validation and unit rewrite.
     """
 
-    def test_change_interval_rewrites_unit_without_touching_env(
+    def test_change_interval_rewrites_unit_and_stored_key(
             self, fake_home, fake_binary, monkeypatch):
-        """Verify change_interval rewrites the timer, not the env file.
+        """Verify change_interval sets the timer and MEMMAN_INTERVAL alone.
 
-        Mutation: the timer keeps the old interval, or the env file is
-            rewritten.
-        Oracle: 'OnUnitActiveSec=300s' and the env text before and after.
+        Mutation: the timer or the key keeps the old interval, or another
+            env key is lost.
+        Oracle: 'OnUnitActiveSec=300s', and the env values from before
+            with the one key at the literal 300.
         """
         monkeypatch.setattr(sch, 'detect_scheduler', lambda: 'systemd')
         _no_subprocess(monkeypatch)
 
         sch.install(data_dir=str(fake_home / '.memman'),
-                    knobs=_knobs(api_key='sk-or-1'),
-                    interval_seconds=900)
-        env_before = (fake_home / '.memman' / 'env').read_text()
+                    knobs=_knobs(
+                        api_key='sk-or-1', MEMMAN_INTERVAL='900'))
+        env_path = fake_home / '.memman' / 'env'
+        env_before = config.parse_env_file(env_path)
 
         sch.change_interval(str(fake_home / '.memman'), 300)
         timer = (fake_home / '.config' / 'systemd' / 'user'
                  / 'memman-enrich.timer').read_text()
         assert 'OnUnitActiveSec=300s' in timer
-        env_after = (fake_home / '.memman' / 'env').read_text()
-        assert env_before == env_after
+        assert config.parse_env_file(env_path) == {
+            **env_before, 'MEMMAN_INTERVAL': '300'}
+
+    @pytest.mark.parametrize(('seconds', 'binary_found'), [
+        (30, True), (900, False)], ids=['short', 'no-binary'])
+    def test_refused_change_leaves_unit_and_key_alone(
+            self, seconds, binary_found, fake_home, fake_binary,
+            monkeypatch):
+        """Verify a change that cannot be applied stores nothing.
+
+        Mutation: the key written before the interval check or before
+            the binary lookup, so it differs from the unit.
+        Oracle: the timer and env text from before the call.
+        """
+        monkeypatch.setattr(sch, 'detect_scheduler', lambda: 'systemd')
+        _no_subprocess(monkeypatch)
+        data_dir = fake_home / '.memman'
+        timer = Path(sch.install(str(data_dir), _knobs())['timer_path'])
+        before = timer.read_text(), (data_dir / 'env').read_text()
+        if not binary_found:
+            def missing():
+                raise RuntimeError('memman binary not on PATH')
+
+            monkeypatch.setattr(sch, 'memman_binary_path', missing)
+
+        with pytest.raises(RuntimeError, match='too short|not on PATH'):
+            sch.change_interval(str(data_dir), seconds)
+
+        assert (timer.read_text(), (data_dir / 'env').read_text()) == before
+
+    def test_serve_change_stores_the_key(
+            self, fake_home, fake_binary, monkeypatch):
+        """Verify a serve-mode change reaches the key a restart reads.
+
+        Mutation: the key written on systemd and launchd alone, so the
+            restarted loop runs at the old interval.
+        Oracle: the literal 5 in the env file, which held 60.
+        """
+        monkeypatch.setattr(
+            sch, 'detect_scheduler', lambda: sch.SCHEDULER_KIND_SERVE)
+        _no_subprocess(monkeypatch, active=False)
+        install_env_factory(fake_home, MEMMAN_INTERVAL='60')
+
+        sch.change_interval(str(fake_home), 5)
+
+        env_values = config.parse_env_file(fake_home / 'env')
+        assert env_values['MEMMAN_INTERVAL'] == '5'
+
+    def test_changed_interval_survives_a_reinstall(
+            self, fake_home, fake_binary, monkeypatch):
+        """Verify install keeps the interval `scheduler interval` set.
+
+        Mutation: change_interval writing the unit alone, or install
+            writing a fixed 60.
+        Oracle: the literal 900 in the timer after the second install,
+            whose knobs come from the env file.
+        """
+        monkeypatch.setattr(sch, 'detect_scheduler', lambda: 'systemd')
+        _no_subprocess(monkeypatch)
+        data_dir = str(fake_home / '.memman')
+        sch.install(data_dir, _knobs())
+
+        sch.change_interval(data_dir, 900)
+        result = sch.install(data_dir, config.collect_install_knobs(data_dir))
+
+        assert 'OnUnitActiveSec=900s' in Path(result['timer_path']).read_text()
+
+    def test_failed_timer_start_leaves_unit_and_key_alike(
+            self, fake_home, fake_binary, monkeypatch):
+        """Verify a timer that fails to start keeps one interval everywhere.
+
+        Mutation: the key written after the unit, so a failed start
+            leaves the new unit beside the old key.
+        Oracle: the literal 900 in both, after a start check patched to
+            fail.
+        """
+        monkeypatch.setattr(sch, 'detect_scheduler', lambda: 'systemd')
+        _no_subprocess(monkeypatch)
+        data_dir = fake_home / '.memman'
+        timer = Path(sch.install(str(data_dir), _knobs())['timer_path'])
+
+        def refuse():
+            raise RuntimeError('timer is not active')
+
+        monkeypatch.setattr(sch, '_verify_systemd_active', refuse)
+        with pytest.raises(RuntimeError, match='not active'):
+            sch.change_interval(str(data_dir), 900)
+
+        assert 'OnUnitActiveSec=900s' in timer.read_text()
+        env_values = config.parse_env_file(data_dir / 'env')
+        assert env_values['MEMMAN_INTERVAL'] == '900'
 
     def test_change_interval_rejects_too_short(
             self, fake_home, fake_binary, monkeypatch):
@@ -440,8 +629,8 @@ class TestChangeInterval:
         monkeypatch.setattr(sch, 'detect_scheduler', lambda: 'launchd')
         _no_subprocess(monkeypatch)
         sch.install(data_dir=str(fake_home),
-                    knobs=_knobs(api_key='x'),
-                    interval_seconds=900)
+                    knobs=_knobs(
+                        api_key='x', MEMMAN_INTERVAL='900'))
         sch.change_interval(str(fake_home), 3600)
         plist = (fake_home / 'Library' / 'LaunchAgents'
                  / 'com.memman.enrich.plist').read_text()
@@ -475,8 +664,8 @@ class TestStatusParsing:
         monkeypatch.setattr(sch, 'detect_scheduler', lambda: 'systemd')
         _no_subprocess(monkeypatch)
         sch.install(data_dir=str(fake_home),
-                    knobs=_knobs(api_key='x'),
-                    interval_seconds=1800)
+                    knobs=_knobs(
+                        api_key='x', MEMMAN_INTERVAL='1800'))
         result = sch.status()
         assert result['installed'] is True
         assert result['interval_seconds'] == 1800
@@ -491,8 +680,8 @@ class TestStatusParsing:
         monkeypatch.setattr(sch, 'detect_scheduler', lambda: 'launchd')
         _no_subprocess(monkeypatch)
         sch.install(data_dir=str(fake_home),
-                    knobs=_knobs(api_key='x'),
-                    interval_seconds=1200)
+                    knobs=_knobs(
+                        api_key='x', MEMMAN_INTERVAL='1200'))
         result = sch.status()
         assert result['platform'] == 'launchd'
         assert result['installed'] is True
@@ -523,8 +712,8 @@ class TestStatusParsing:
             monkeypatch.setattr(sch, 'detect_scheduler', lambda: 'systemd')
             _record_subprocess(monkeypatch)
             sch.install(data_dir=str(fake_home),
-                        knobs=_knobs(api_key='x'),
-                        interval_seconds=900)
+                        knobs=_knobs(
+                            api_key='x', MEMMAN_INTERVAL='900'))
 
             _record_subprocess(monkeypatch, responses={
                 ('systemctl', '--user', 'is-enabled'): 'enabled',
@@ -572,8 +761,8 @@ class TestStatusParsing:
         monkeypatch.setattr(sch, 'detect_scheduler', lambda: 'launchd')
         _record_subprocess(monkeypatch)
         sch.install(data_dir=str(fake_home),
-                    knobs=_knobs(api_key='x'),
-                    interval_seconds=900)
+                    knobs=_knobs(
+                        api_key='x', MEMMAN_INTERVAL='900'))
 
         log_path = fake_home / '.memman' / 'logs' / 'enrich.log'
         log_path.parent.mkdir(parents=True, exist_ok=True)
@@ -798,11 +987,14 @@ class TestServe:
     """Serve mode: continuous-loop scheduler.
     """
 
-    def test_serve_install_records_interval(self, fake_home, monkeypatch):
+    @pytest.mark.parametrize('stored', ['60', '0'])
+    def test_serve_install_records_interval(
+            self, stored, fake_home, monkeypatch):
         """Verify a serve-mode install records interval and STATE_STARTED.
 
-        Mutation: the interval or the started state is not persisted.
-        Oracle: DEFAULT_INTERVAL_SECONDS and STATE_STARTED read back from disk.
+        Mutation: the interval or the started state is not persisted, or
+            the 60s floor of the timers is applied to serve.
+        Oracle: the stored interval and STATE_STARTED read back from disk.
         """
         monkeypatch.setattr(sch, 'detect_scheduler',
                             lambda: sch.SCHEDULER_KIND_SERVE)
@@ -810,10 +1002,10 @@ class TestServe:
         monkeypatch.setattr(sch, '_write_env_keys', lambda *a, **k: ['noop'])
         result = sch.install(
             str(fake_home / 'data'),
-            knobs=_knobs(api_key='or-key'))
+            knobs=_knobs(api_key='or-key', MEMMAN_INTERVAL=stored))
         assert result['platform'] == sch.SCHEDULER_KIND_SERVE
         assert result['state'] == sch.STATE_STARTED
-        assert sch.read_serve_interval() == sch.DEFAULT_INTERVAL_SECONDS
+        assert sch.read_serve_interval() == int(stored)
         assert sch.read_state() == sch.STATE_STARTED
 
 
