@@ -145,7 +145,7 @@ The union of these lists forms the candidate set, with no further cap. The vecto
 
 Keyword tokenization lowercases text, splits on any character that is not a Unicode letter or number, and removes stopwords. SQLite uses an FTS5 probe per term. Postgres counts intersections with `kw_tokens`. Both count precomposed text alike. A decomposed accent or a Turkish dotted capital I still splits differently in FTS5, so such a word scores no keyword hit on SQLite.
 
-SQLite computes vector similarities in a matrix product. Postgres uses pgvector, including HNSW for vector candidates. The vector candidate list excludes zero and negative cosines and applies no other floor. A fixed cosine threshold means different things under different embedding models, while the sign boundary means the same under every model. `tests/test_vector_anchor_floor.py` fails on an absolute floor.
+SQLite computes vector similarities in a matrix product. Postgres computes them with pgvector. Both compute an exact cosine for every current memory whose vector matches the query width, and the vector channel takes the top of that list. The vector candidate list excludes zero and negative cosines and applies no other floor. A fixed cosine threshold means different things under different embedding models, while the sign boundary means the same under every model. `tests/test_vector_anchor_floor.py` fails on an absolute floor.
 
 ### Combined scoring
 

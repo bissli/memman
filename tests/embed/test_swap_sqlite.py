@@ -1,8 +1,7 @@
 """SQLite shadow-column swap workflow.
 
 `run_swap` walks all rows, populates `embedding_pending`, and cuts over
-to a new (model, dim) fingerprint. The cutover transaction
-does not rebuild HNSW or recall snapshots.
+to a new (model, dim) fingerprint in one transaction.
 """
 
 from datetime import datetime, timezone

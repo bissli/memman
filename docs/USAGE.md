@@ -651,7 +651,6 @@ After a failed swap, `embed status` shows its state, and `--resume` or `--abort`
 **`embed swap`** converts one store (the store the global flags select) to a new model.
 
 - It needs a stopped scheduler, except with `--abort`. Recall keeps reading the old vectors while the swap writes new ones into the `embedding_pending` column in batches of `MEMMAN_EMBED_SWAP_BATCH_SIZE` (default 200).
-- On Postgres, the swap first builds an HNSW index on the new column.
 - The final switch, called cutover, replaces the old vectors, writes the new fingerprint and deletes the swap state in one transaction. It refuses while a current memory has no pending vector, and `--resume` then fills the missing ones. Returning to the old model requires another full swap.
 - A start and a `--resume` hold `drain.lock` for the whole run, so one swap or `embed reembed` runs per data directory, and none runs beside a drain. `--abort` takes only the store's swap lock, which also refuses a second swap or abort on the same store.
 - `--resume` continues an interrupted swap: it embeds every current memory that has no pending vector, then cuts over. `--abort` discards pending vectors and swap state.
@@ -795,13 +794,11 @@ The queue preserves the author supplied at submission time.
 
 ### Runtime settings
 
-These variables are not installable. The component that uses each one reads it from the process environment, and `memman config show` lists it.
+This variable is not installable. The component that uses it reads it from the process environment, and `memman config show` lists it.
 
-| Variable                          | Default        | Description                                                                                                                           |
-| --------------------------------- | -------------- | ------------------------------------------------------------------------------------------------------------------------------------- |
-| `MEMMAN_REINDEX_TIMEOUT`          | `180`          | Seconds allowed for the Postgres HNSW index build when a store opens. A build that times out is dropped and retried on the next open. |
-| `MEMMAN_EMBED_SWAP_BATCH_SIZE`    | `200`          | Memories per batch in `memman embed swap`.                                                                                            |
-| `MEMMAN_EMBED_SWAP_INDEX_TIMEOUT` | `0` (no limit) | Seconds allowed for the Postgres HNSW index build at the start of `memman embed swap`.                                                |
+| Variable                       | Default | Description                                |
+| ------------------------------ | ------- | ------------------------------------------ |
+| `MEMMAN_EMBED_SWAP_BATCH_SIZE` | `200`   | Memories per batch in `memman embed swap`. |
 
 ### Variable reference
 

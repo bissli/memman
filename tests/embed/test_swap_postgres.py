@@ -1,9 +1,8 @@
 """Postgres online swap workflow.
 
 Verifies the DDL workflow: PG version preflight, ADD COLUMN
-embedding_pending, CREATE INDEX CONCURRENTLY, backfill predicate
-WHERE embedding_pending IS NULL, atomic cutover (drop+rename),
-and abort cleanup. Recall is expected to keep working throughout
+embedding_pending, backfill predicate WHERE embedding_pending IS
+NULL, atomic cutover (drop+rename), and abort cleanup. Recall is expected to keep working throughout
 because the reads continue to hit `embedding` until cutover commits.
 """
 

@@ -32,8 +32,6 @@ ALL_EXPECTED_NAMES = {
     'MEMMAN_SCHEDULER_KIND',
     'MEMMAN_AUTHOR',
     'MEMMAN_EMBED_SWAP_BATCH_SIZE',
-    'MEMMAN_EMBED_SWAP_INDEX_TIMEOUT',
-    'MEMMAN_REINDEX_TIMEOUT',
     }
 
 
@@ -218,8 +216,6 @@ def test_all_vars_covers_installable_plus_direct_env_vars():
         config.DATA_DIR, config.STORE, config.WORKER, config.DEBUG,
         config.SCHEDULER_KIND, config.AUTHOR,
         config.EMBED_SWAP_BATCH_SIZE,
-        config.EMBED_SWAP_INDEX_TIMEOUT,
-        config.REINDEX_TIMEOUT,
         }
     assert set(config._ALL_VARS) == expected
 
@@ -263,8 +259,6 @@ def test_constants_match_expected_names():
         config.SCHEDULER_KIND,
         config.AUTHOR,
         config.EMBED_SWAP_BATCH_SIZE,
-        config.EMBED_SWAP_INDEX_TIMEOUT,
-        config.REINDEX_TIMEOUT,
         }
     assert actual == ALL_EXPECTED_NAMES
 

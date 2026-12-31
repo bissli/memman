@@ -6,9 +6,9 @@ weaker provider - would silently lose anchors to a floor. Only the
 sign boundary gates the channel. It is model-invariant because an
 orthogonal row is orthogonal under every model.
 
-Both tests here drive `run_recall` and skip `vector_anchors`: a floor
-would live at the recall call site, so the verb alone cannot show the
-behavior either way.
+Both tests here drive `run_recall`: a floor would live where it builds
+the channel, so `similarities` alone cannot show the behavior either
+way.
 """
 
 import math

@@ -323,41 +323,18 @@ class OverlayOplog(Oplog):
 
 
 class OverlayRecallSession(RecallSession):
-    """One ranking over both stores, with the branch's hidden ids removed.
+    """Both stores' scores, the branch's own over the parent's.
+
+    A score can belong to a parent row the branch hides, so a caller
+    keeps only the ids `get_all_active` returns.
     """
 
     def __init__(
-            self, branch: RecallSession, parent: RecallSession,
-            hidden: set[Id], hidden_current: int) -> None:
+            self, branch: RecallSession, parent: RecallSession) -> None:
         """Wrap one open session per store.
-
-        Parameters
-        ----------
-        branch, parent : RecallSession
-            Open sessions on the branch and its parent.
-        hidden : set[Id]
-            Every id the branch holds, dropped from the parent's lists.
-        hidden_current : int
-            How many of `hidden` are current parent rows: the most
-            hidden ids a parent anchor list can hold.
         """
         self._branch = branch
         self._parent = parent
-        self._hidden = hidden
-        self._hidden_current = hidden_current
-
-    def vector_anchors(
-            self, query_vec: list[float], *,
-            k: int = 10) -> list[tuple[Id, float]]:
-        """The top k of both stores' anchors, no hidden id among them.
-        """
-        hits = self._branch.vector_anchors(query_vec, k=k) + [
-            hit for hit in self._parent.vector_anchors(
-                query_vec, k=k + self._hidden_current)
-            if hit[0] not in self._hidden
-            ]
-        hits.sort(key=lambda hit: hit[1], reverse=True)
-        return hits[:k]
 
     def similarities(
             self, query_vec: list[float]) -> dict[Id, float]:
@@ -496,12 +473,9 @@ class OverlayBackend(Backend):
             # re-run of that merge ends this state.
             self.nodes._require_unmerged()
             raise BackendError(token_refusal(self.name, self.parent_name))
-        hidden = self.branch.nodes.get_all_ids()
-        hidden_current = self.hidden_current_count()
         with self.branch.recall_session() as branch_session, \
                 self.parent.recall_session() as parent_session:
-            yield OverlayRecallSession(
-                branch_session, parent_session, hidden, hidden_current)
+            yield OverlayRecallSession(branch_session, parent_session)
 
     def integrity_check(self) -> dict[str, Any]:
         return self.branch.integrity_check()

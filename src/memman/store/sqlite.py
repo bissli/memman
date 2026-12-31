@@ -450,21 +450,6 @@ where insights_fts match ? and i.deleted_at is null and i.replaced_by is null
                 counts[iid] = counts.get(iid, 0) + 1
         return counts
 
-    def vector_anchors(
-            self, query_vec: list[float], *,
-            k: int = 10) -> list[tuple[Id, float]]:
-        """Return top-k (id, similarity) matches. Cosine in (0, 1].
-
-        Ties break on id descending.
-        """
-        row_ids, sims = self._cosines(query_vec)
-        scored = [
-            (float(sims[row]), row_ids[row])
-            for row in np.nonzero(sims > 0.0)[0]
-            ]
-        scored.sort(reverse=True)
-        return [(rid, sim) for sim, rid in scored[:k]]
-
 
 class SqliteBackend(Backend):
     """Per-store backend wrapping a SQLite `DB`.

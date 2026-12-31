@@ -1,7 +1,7 @@
 """Postgres + pgvector test fixture.
 
 Drives a real pgvector container so tests can validate vector
-operations, HNSW behavior, advisory-lock contention, and
+operations, advisory-lock contention, and
 search_path semantics that no SQLite-only mock can exercise.
 
 The container image is `PGVECTOR_IMAGE`. Tests gate on the `postgres`

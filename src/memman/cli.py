@@ -4939,13 +4939,12 @@ def embed_swap(
         resume: bool, abort: bool) -> None:
     """Online per-store swap to a new embed model.
 
-    Postgres: shadow `embedding_pending vector(N)` column with HNSW
-    built CONCURRENTLY, backfilled `WHERE embedding_pending IS NULL`,
-    cut over by drop + rename. SQLite: shadow `embedding_pending BLOB`
-    column, cut over by `update insights set
-    embedding=embedding_pending, embedding_pending=null`. On both, the
-    vectors, the fingerprint and the swap keys change in one
-    transaction. Recall keeps reading `embedding` until then.
+    Postgres: shadow `embedding_pending vector(N)` column, backfilled
+    `WHERE embedding_pending IS NULL`, cut over by drop + rename.
+    SQLite: shadow `embedding_pending BLOB` column, cut over by
+    `update insights set embedding=embedding_pending,
+    embedding_pending=null`. On both, the vectors, the fingerprint and
+    the swap keys change in one transaction. Recall keeps reading `embedding` until then.
 
     A start and a `--resume` hold the drain lock and the store's swap
     lock. `--abort` takes only the swap lock.
@@ -4956,8 +4955,7 @@ def embed_swap(
     in-flight backfill safely.
 
     `MEMMAN_EMBED_SWAP_BATCH_SIZE` (default 200) tunes the HTTP
-    batch size; `MEMMAN_EMBED_SWAP_INDEX_TIMEOUT` (default 0 =
-    unlimited) caps the Postgres HNSW build.
+    batch size.
     """
     from memman.embed.swap import SwapPlan, abort_swap, read_progress, run_swap
 

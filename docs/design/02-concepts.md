@@ -85,12 +85,12 @@ SQLite's FTS5 index covers all memory content and meta pairs. Triggers maintain 
 | Operation snapshots  | JSON text                           | `jsonb`                                        |
 | Meta pairs           | JSON text                           | `jsonb`                                        |
 | Embeddings           | Little-endian float64 BLOB          | pgvector `vector(N)`, float32                  |
-| Vector lookup        | Matrix product                      | HNSW index on current memories                 |
+| Vector lookup        | Matrix product                      | pgvector scan of current memories              |
 | Pending swap vectors | Baseline `embedding_pending` column | Column added during a swap                     |
 | Migration log IDs    | Native oplog ID                     | Additional unique `legacy_id`                  |
 | Store worker history | In the shared queue database        | Additional `worker_runs` table with heartbeats |
 
-Both backends index creation time, deletion time, queue UUID, and oplog time. Composite indexes support pending enrichment and current-memory listings. Postgres creates a missing HNSW index when opening a store for reading and writing.
+Both backends index creation time, deletion time, queue UUID, and oplog time. Composite indexes support pending enrichment and current-memory listings.
 
 `replaced_by` has no foreign key. The worker sets the pointer before it inserts the successor, and the migrators copy rows in id order, so a pointer may refer to a row that has not yet been inserted. `memman doctor` checks the chain through its `replacement_integrity` check.
 

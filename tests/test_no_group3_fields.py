@@ -6,7 +6,6 @@ summary alone, and no ranking breaks a tie on importance. No command
 takes `--cat`.
 """
 
-import inspect
 import json
 from dataclasses import fields
 
@@ -16,12 +15,11 @@ from memman.migrate import MigrateInsight
 from memman.pipeline.enrich import ENRICHMENT_SYSTEM_PROMPT, enrich_with_llm
 from memman.queue import QueueRow, open_queue_db
 from memman.search.keyword import keyword_search
-from memman.search.recall import run_recall
-from memman.store.backend import NodeStore, RecallSession
+from memman.store.backend import NodeStore
 from memman.store.db import open_db
 from memman.store.model import Insight
-from memman.store.postgres import PostgresNodeStore, PostgresRecallSession
-from memman.store.sqlite import SqliteNodeStore, SqliteRecallSession
+from memman.store.postgres import PostgresNodeStore
+from memman.store.sqlite import SqliteNodeStore
 from tests.conftest import invoke, make_insight, parse_remember
 
 DROPPED_COLUMNS = {'category', 'importance', 'entities', 'source', 'keywords'}
@@ -277,27 +275,6 @@ def test_keyword_search_ties_ignore_importance():
         orders.append([ins.id for ins, _ in hits])
 
     assert orders[0] == orders[1]
-
-
-@pytest.mark.parametrize('target', [
-    run_recall,
-    NodeStore.query,
-    SqliteNodeStore.query,
-    PostgresNodeStore.query,
-    RecallSession.vector_anchors,
-    SqliteRecallSession.vector_anchors,
-    PostgresRecallSession.vector_anchors,
-    ])
-def test_recall_takes_no_category_or_source_filter(target):
-    """Verify no recall verb keeps a category or source parameter.
-
-    Mutation: keeping `category=` or `source=` on a verb whose only
-        caller was the deleted recall flag, a dead parameter.
-    Oracle: the signature's parameter names.
-    """
-    params = set(inspect.signature(target).parameters)
-
-    assert params.isdisjoint({'category', 'source'})
 
 
 def test_no_record_type_carries_a_group3_field():

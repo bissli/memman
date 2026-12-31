@@ -31,12 +31,10 @@ and are read directly from `os.environ` by their owners (`is_worker`,
 `trace.is_enabled`, `resolve_author`, etc.). They do not flow through
 `get()`.
 
-Tuning vars (`MEMMAN_EMBED_SWAP_BATCH_SIZE`,
-`MEMMAN_EMBED_SWAP_INDEX_TIMEOUT`, `MEMMAN_REINDEX_TIMEOUT`) are
-runtime knobs read directly from `os.environ` by their owners; they
-are also never persisted to the env file but are surfaced by
-`enumerate_effective_config` so operators can see them in
-`memman config show`.
+`MEMMAN_EMBED_SWAP_BATCH_SIZE` is a runtime knob its owner reads
+directly from `os.environ`. It is never persisted to the env file
+either, and `enumerate_effective_config` lists it so operators can
+see it in `memman config show`.
 
 `INSTALLABLE_KEYS` is the single source of truth for what `memman
 install` persists to `~/.memman/env`. Adding a new global knob is
@@ -72,8 +70,6 @@ BACKUP_TARGET = 'MEMMAN_BACKUP_TARGET'
 BACKUP_KEEP = 'MEMMAN_BACKUP_KEEP'
 
 EMBED_SWAP_BATCH_SIZE = 'MEMMAN_EMBED_SWAP_BATCH_SIZE'
-EMBED_SWAP_INDEX_TIMEOUT = 'MEMMAN_EMBED_SWAP_INDEX_TIMEOUT'
-REINDEX_TIMEOUT = 'MEMMAN_REINDEX_TIMEOUT'
 
 AUTHOR = 'MEMMAN_AUTHOR'
 
@@ -213,11 +209,7 @@ INSTALL_DEFAULTS: dict[str, str] = {
 _PROCESS_CONTROL_VARS = (
     DATA_DIR, STORE, WORKER, DEBUG, SCHEDULER_KIND, AUTHOR)
 
-_TUNING_VARS = (
-    EMBED_SWAP_BATCH_SIZE,
-    EMBED_SWAP_INDEX_TIMEOUT,
-    REINDEX_TIMEOUT,
-    )
+_TUNING_VARS = (EMBED_SWAP_BATCH_SIZE,)
 
 _DIRECT_ENV_VARS = frozenset(_PROCESS_CONTROL_VARS + _TUNING_VARS)
 

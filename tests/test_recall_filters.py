@@ -63,12 +63,11 @@ def test_recall_survives_a_raising_session_verb(backend, monkeypatch):
     """Verify a failing vector channel degrades instead of returning nothing.
 
     A dimension mismatch, a missing pgvector extension, or a statement
-    timeout makes `similarities` / `vector_anchors` raise. Recall must
-    keep the keyword and time channels and still answer. No other path
+    timeout makes `similarities` raise. Recall must keep the keyword and time channels and still answer. No other path
     computes vector scores, so the degrade path is the only thing
     standing between an operator error and an empty recall.
 
-    Mutation: letting either exception escape `run_recall`,
+    Mutation: letting the exception escape `run_recall`,
         or returning an empty result set instead of falling through to
         the surviving channels.
     Oracle: the same query run against a healthy session, whose row
@@ -88,7 +87,6 @@ def test_recall_survives_a_raising_session_verb(backend, monkeypatch):
     with backend.recall_session() as probe:
         session_cls = type(probe)
     monkeypatch.setattr(session_cls, 'similarities', _raise)
-    monkeypatch.setattr(session_cls, 'vector_anchors', _raise)
 
     degraded = run_recall(
         backend, 'kombu serialization body', query_vec, 10)

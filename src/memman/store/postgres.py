@@ -8,14 +8,10 @@ Vector storage:
 - `embedding vector(N)` (pgvector), `N` sized to the active embed
   model's dim; pgvector adapter binds
   `list[float]` directly with no per-call serialization.
-- HNSW index built `create index concurrently ... vector_cosine_ops
-  where deleted_at is null and replaced_by is null`. Built outside
-  any transaction; reindex drops invalid remnants
-  (`pg_index.indisvalid`) before retrying.
 - Similarity returned as `1 - (embedding <=> :q)` (cosine in
   [-1, 1]; higher better).
 
-Recall issues one round-trip per anchor subset.
+Recall issues one keyword query and one similarity query.
 """
 
 from __future__ import annotations
@@ -23,7 +19,6 @@ from __future__ import annotations
 import hashlib
 import json
 import logging
-import os
 import re
 import time
 from collections.abc import Iterator
@@ -992,9 +987,9 @@ class PostgresRecallSession(RecallSession):
     write traffic. On `__exit__` the session resets `search_path` to
     the default (`"$user", public`) and closes the connection.
 
-    Vector work stays server-side: `vector_anchors` rides the HNSW
-    index, and `similarities` scores with `embedding <=>` so the
-    pipeline receives N scalars instead of N x dim floats.
+    Vector work stays server-side: `similarities` scores with
+    `embedding <=>`, so the pipeline receives N scalars instead of
+    N x dim floats.
     """
 
     def __init__(self, dsn: str, schema: str) -> None:
@@ -1022,39 +1017,6 @@ class PostgresRecallSession(RecallSession):
             except _psycopg.Error as exc:
                 logger.debug(f'pg connection close failed: {exc}')
             self._conn = None
-
-    def vector_anchors(
-            self, query_vec: list[float], *,
-            k: int = 10) -> list[tuple[Id, float]]:
-        """Return top-k (id, similarity) matches via HNSW.
-
-        Similarity is `1 - (embedding <=> :q)` (cosine in (0, 1],
-        higher is better).
-        """
-        assert self._conn is not None
-        sql = f"""
-select id, 1 - (embedding <=> %s::vector) as sim
-from {self._schema}.insights
-where deleted_at is null and replaced_by is null and embedding is not null
-order by embedding <=> %s::vector
-limit %s
-"""
-        # Notes:
-        # - HNSW is approximate: a search width near `k` returns a
-        #   top-k that is only near the true one, and a width well
-        #   above `k` matches an exact scan. The width scales with `k`
-        #   above pgvector's own default of 40, up to its cap of 1000.
-        # - Set on THIS connection: the session opens its own in
-        #   `__enter__`, so a width set on the Backend's connection
-        #   never reaches this query.
-        with self._conn.cursor() as cur:
-            cur.execute(
-                f'set hnsw.ef_search = {min(1000, max(40, 4 * int(k)))}')
-            cur.execute(sql, (query_vec, query_vec, k))
-            return [
-                (r[0], float(r[1])) for r in cur.fetchall()
-                if r[1] is not None and float(r[1]) > 0.0
-                ]
 
     def similarities(
             self, query_vec: list[float]) -> dict[Id, float]:
@@ -1237,7 +1199,7 @@ class PostgresBackend(Backend):
             yield acquired
 
     def swap_prepare(self, target_dim: int) -> None:
-        """Add the pending vector column and its HNSW index.
+        """Add the pending vector column.
         """
         _check_pg_version(self._dsn)
         _swap_prepare_pg(self._dsn, self._schema, int(target_dim))
@@ -1474,7 +1436,7 @@ def open_postgres_backend(
         server refuses.
     create : bool, default False
         Create the schema when it is missing. A writable open also
-        recreates a baseline or HNSW index dropped by name.
+        recreates a baseline index dropped by name.
 
     Returns
     -------
@@ -1497,12 +1459,7 @@ def open_postgres_backend(
         return PostgresBackend(dsn, store, read_only=True)
     _ensure_baseline_schema(dsn, store, dim=target_dim)
     _assert_vector_dim_matches(dsn, store, target_dim)
-    backend = PostgresBackend(dsn, store)
-    try:
-        _ensure_hnsw_index(dsn, _store_schema(store))
-    except Exception as exc:
-        logger.warning(f'HNSW index ensure failed: {exc}')
-    return backend
+    return PostgresBackend(dsn, store)
 
 
 def drop_postgres_store(store: str, dsn: str) -> None:
@@ -1636,9 +1593,7 @@ where attrelid = (%s || '.insights')::regclass
 def _check_pg_version(dsn: str) -> None:
     """Refuse if the server is older than Postgres 12.
 
-    `embed swap` relies on `ADD COLUMN vector(N)` being metadata-only
-    (PG 11+) and on `CREATE INDEX CONCURRENTLY` semantics that PG 12
-    cleaned up.
+    `embed swap` relies on `ADD COLUMN vector(N)` being metadata-only.
     """
     with _connection(dsn, autocommit=True) as conn, conn.cursor() as cur:
         cur.execute('show server_version_num')
@@ -1652,29 +1607,9 @@ def _check_pg_version(dsn: str) -> None:
             ' minimum (12).')
 
 
-def _swap_index_timeout_s() -> int:
-    """Read `MEMMAN_EMBED_SWAP_INDEX_TIMEOUT` (default 0 = unlimited).
-    """
-    raw = os.environ.get(config.EMBED_SWAP_INDEX_TIMEOUT)
-    if not raw:
-        return 0
-    try:
-        return max(0, int(raw))
-    except ValueError:
-        return 0
-
-
-def _swap_pending_index_name(schema: str) -> str:
-    """Name of the in-flight HNSW index on the pending column.
-
-    Cutover renames it to the canonical `idx_insights_hnsw_<schema>`.
-    """
-    return f'idx_insights_hnsw_pending_{schema}'
-
-
 def _swap_prepare_pg(
         dsn: str, schema: str, target_dim: int) -> None:
-    """Add `embedding_pending vector(N)` and build a new HNSW.
+    """Add `embedding_pending vector(N)`, a no-op when it exists.
 
     Parameters
     ----------
@@ -1689,13 +1624,6 @@ def _swap_prepare_pg(
     ------
     BackendError
         When the column cannot be added within 3 attempts.
-
-    Notes
-    -----
-    - Idempotent on resume: both the column and the index use
-      `if not exists`.
-    - The index build uses `MEMMAN_EMBED_SWAP_INDEX_TIMEOUT`
-      (default 0, unlimited).
     """
     _check_identifier(schema)
     add_sql = (
@@ -1723,17 +1651,6 @@ def _swap_prepare_pg(
             f'failed to add embedding_pending column on'
             f' {schema}: {last_exc}')
 
-    index_name = _swap_pending_index_name(schema)
-    timeout_s = _swap_index_timeout_s()
-    create_idx_sql = (
-        f'create index concurrently if not exists {index_name}'
-        f' on {schema}.insights using hnsw'
-        f' (embedding_pending vector_cosine_ops)'
-        f' where deleted_at is null and replaced_by is null')
-    with _connection(dsn, autocommit=True) as conn, conn.cursor() as cur:
-        cur.execute(f"set statement_timeout = '{timeout_s}s'")
-        cur.execute(create_idx_sql)
-
 
 def _swap_cutover_pg(
         conn: psycopg.Connection, schema: str, model: str) -> None:
@@ -1759,8 +1676,6 @@ def _swap_cutover_pg(
     import psycopg as _psycopg
 
     _check_identifier(schema)
-    canonical_idx = f'idx_insights_hnsw_{schema}'
-    pending_idx = _swap_pending_index_name(schema)
     unfilled_sql = f"""
 select count(*)
 from {schema}.insights
@@ -1786,77 +1701,23 @@ where deleted_at is null and replaced_by is null
                 ' where embedding_pending is not null',
                 (model,))
             cur.execute(
-                f'drop index if exists'
-                f' {schema}.{canonical_idx} cascade')
-            cur.execute(
                 f'alter table {schema}.insights'
                 f' drop column embedding')
             cur.execute(
                 f'alter table {schema}.insights'
                 f' rename column embedding_pending to embedding')
-            cur.execute(
-                f'alter index if exists {schema}.{pending_idx}'
-                f' rename to {canonical_idx}')
     except _psycopg.Error as exc:
         raise BackendError(f'postgres query failed: {exc}') from exc
 
 
 def _swap_abort_pg(dsn: str, schema: str) -> None:
-    """Drop the pending column and any pending HNSW remnant.
+    """Drop the pending column.
     """
     _check_identifier(schema)
-    pending_idx = _swap_pending_index_name(schema)
     with _connection(dsn, autocommit=True) as conn, conn.cursor() as cur:
-        cur.execute(
-            f'drop index if exists {schema}.{pending_idx}')
         cur.execute(
             f'alter table {schema}.insights'
             f' drop column if exists embedding_pending')
-
-
-def _ensure_hnsw_index(dsn: str, schema: str) -> None:
-    """Create or recreate the HNSW index on `insights.embedding`.
-
-    An invalid prior index (the remnant of an aborted CONCURRENTLY
-    build) is dropped first, so the rebuild can proceed.
-
-    Runs on a dedicated autocommit connection because
-    `create index concurrently` cannot run inside a transaction.
-    `statement_timeout` is set from `MEMMAN_REINDEX_TIMEOUT` (default
-    180 seconds) so a stuck build aborts and the next call's
-    invalid-remnant cleanup can recover.
-
-    Parameters
-    ----------
-    dsn : str
-        Connection string.
-    schema : str
-        Store schema; must be a plain SQL identifier.
-    """
-    _check_identifier(schema)
-    index_name = f'idx_insights_hnsw_{schema}'
-    timeout_s = int(os.environ.get(config.REINDEX_TIMEOUT, '180'))
-    inspect_sql = """
-select i.indexrelid::regclass::text, i.indisvalid
-from pg_index i
-join pg_class c on c.oid = i.indexrelid
-where c.relname = %s
-"""
-    create_sql = f"""
-create index concurrently if not exists {index_name}
-on {schema}.insights
-using hnsw (embedding vector_cosine_ops)
-where deleted_at is null and replaced_by is null
-"""
-    with _connection(dsn, autocommit=True) as conn, conn.cursor() as cur:
-        cur.execute(f"set statement_timeout = '{timeout_s}s'")
-        cur.execute(inspect_sql, (index_name,))
-        row = cur.fetchone()
-        if row and not row[1]:
-            logger.warning(
-                f'dropping invalid HNSW index {row[0]}')
-            cur.execute(f'drop index if exists {row[0]} cascade')
-        cur.execute(create_sql)
 
 
 class PostgresMigrator(Migrator):

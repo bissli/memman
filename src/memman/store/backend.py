@@ -443,13 +443,11 @@ class RecallSession(Protocol):
     duration of a single recall request. Closes deterministically on
     context exit.
 
-    `vector_anchors` is the high-level verb the pipeline consumes
-    inside the `with recall_session()` block. SQLite serves it from
-    an in-process embedding matrix built once per session; Postgres
-    serves it via HNSW with `embedding <=>`. Similarity for
-    non-anchor nodes comes from `similarities`, and `keyword_counts`
-    serves tokens. The pipeline holds neither a whole-store embedding
-    dict nor a whole-store tokenization.
+    `similarities` scores the vector channel: SQLite from an
+    in-process embedding matrix built once per session, Postgres with
+    `embedding <=>`. `keyword_counts` serves tokens. The pipeline
+    holds neither a whole-store embedding dict nor a whole-store
+    tokenization.
 
     Notes
     -----
@@ -457,28 +455,6 @@ class RecallSession(Protocol):
       goes stale once its writer stops, and a reader has no drift
       check.
     """
-
-    def vector_anchors(
-            self, query_vec: list[float], *,
-            k: int = 10) -> list[tuple[Id, float]]:
-        """Top-k (id, similarity) anchors. Cosine in (0, 1].
-
-        Parameters
-        ----------
-        query_vec : list[float]
-            Query embedding.
-        k : int
-            Maximum anchors returned.
-
-        Returns
-        -------
-        list[tuple[Id, float]]
-            Positive-cosine rows only, so a store with fewer than k of
-            them returns fewer than k anchors. The sign boundary is
-            the only floor: a fixed cosine floor would mean different
-            things under different embedding models.
-        """
-        ...
 
     def similarities(
             self, query_vec: list[float]) -> dict[Id, float]:
@@ -590,8 +566,7 @@ class Backend(Protocol):
 
         SQLite: no-op; `embedding_pending BLOB` already sits in the
         baseline schema. Postgres: `alter table {schema}.insights add
-        column embedding_pending vector(N)` plus a
-        CONCURRENTLY-built HNSW index. Idempotent.
+        column embedding_pending vector(N)`. Idempotent.
         """
         ...
 
@@ -649,8 +624,7 @@ class Backend(Protocol):
         `'integrity-check'` that detects a keyword index whose terms
         have drifted from the rows they index; a handle that cannot
         write reports the probe as not run rather than as drift.
-        Postgres: connectivity probe and schema-presence verification
-        (HNSW index validity is checked separately at reindex time).
+        Postgres: connectivity probe and schema-presence verification.
 
         Returns a dict shaped `{'ok': bool, 'detail': str}`. Doctor
         composes it with sub-store verbs to assemble its overall report.

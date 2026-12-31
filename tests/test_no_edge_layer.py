@@ -8,8 +8,6 @@ rows name.
 
 import json
 import time
-from collections.abc import Iterator
-from contextlib import contextmanager
 from dataclasses import fields
 from datetime import datetime, timedelta, timezone
 from typing import Any, NoReturn
@@ -212,54 +210,40 @@ def test_the_newest_row_scores_above_an_older_one_on_recency(backend):
     assert rows['newer']['score'] > rows['older']['score']
 
 
-class _SpyingSession:
-    """Recall session proxy that records the vector channel's k.
-    """
-
-    def __init__(self, inner: Any, calls: dict[str, int]) -> None:
-        self._inner = inner
-        self._calls = calls
-
-    def __getattr__(self, name: str) -> Any:
-        return getattr(self._inner, name)
-
-    def vector_anchors(self, query_vec: Any, **kwargs: Any) -> Any:
-        self._calls['vector_k'] = kwargs['k']
-        return self._inner.vector_anchors(query_vec, **kwargs)
-
-
 def test_the_vector_channel_alone_widens_to_the_rerank_shortlist(
         backend, monkeypatch):
-    """Verify vector anchors take RERANK_SHORTLIST and keyword ANCHOR_TOP_K.
+    """Verify the vector channel seeds RERANK_SHORTLIST rows, keyword 30.
 
-    Mutation: passing `anchor_k` to `vector_anchors`, which shrinks
-        the rerank pool below its shortlist, or widening the keyword
-        channel with it.
-    Oracle: spies on the two channel calls.
+    Mutation: the vector channel cut at `anchor_k`, which shrinks the
+        rerank pool below its shortlist, or not cut at all, or the
+        keyword channel widened with it.
+    Oracle: RERANK_SHORTLIST + 5 old rows at positive cosines behind
+        ANCHOR_TOP_K recent rows with no vector, counted by `via`, and
+        a stub that records the keyword limit.
     """
-    backend.nodes.insert(make_insight(id='vec-row', content='vector row'))
-    backend.nodes.update_embedding('vec-row', _vec(1.0), 'test-model')
-    calls = {}
-    real_session = backend.recall_session
-
-    @contextmanager
-    def spying_session() -> Iterator[_SpyingSession]:
-        with real_session() as session:
-            yield _SpyingSession(session, calls)
-
-    monkeypatch.setattr(backend, 'recall_session', spying_session)
+    now = datetime.now(timezone.utc)
+    for i in range(ANCHOR_TOP_K):
+        backend.nodes.insert(make_insight(id=f'new-{i}', content=f'row {i}'))
+    for i in range(RERANK_SHORTLIST + 5):
+        backend.nodes.insert(make_insight(id=f'vec-{i}', content=f'row {i}'))
+        backend.nodes.update_embedding(
+            f'vec-{i}', _vec(1.0, 0.01 * i), 'test-model')
+        set_created_at(backend, f'vec-{i}', now - timedelta(days=1))
+    keyword_limits = []
     real_keyword = recall_mod.keyword_search
 
     def spying_keyword(
             pool: Any, query: str, limit: int, counts: Any) -> Any:
-        calls['keyword_k'] = limit
+        keyword_limits.append(limit)
         return real_keyword(pool, query, limit, counts)
 
     monkeypatch.setattr(recall_mod, 'keyword_search', spying_keyword)
 
-    run_recall(backend, 'vector row', _vec(1.0), 5)
+    resp = run_recall(backend, 'zzz', _vec(1.0), 0)
 
-    assert calls == {'vector_k': RERANK_SHORTLIST, 'keyword_k': ANCHOR_TOP_K}
+    by_vector = [r for r in resp['results'] if r['via'] == 'vector']
+    assert len(by_vector) == RERANK_SHORTLIST
+    assert keyword_limits == [ANCHOR_TOP_K]
 
 
 def test_the_time_channel_stays_at_anchor_top_k(backend):

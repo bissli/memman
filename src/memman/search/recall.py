@@ -9,9 +9,9 @@ Notes
 - There is deliberately no derived read artifact on this path: a
   materialized copy needs its own staleness check, and without one
   recall serves deleted rows and hides live ones.
-- Vector work (`vector_anchors`, `similarities`) and keyword work
-  (`keyword_counts`) stay behind `RecallSession`. This module never
-  holds a whole-store embedding dict and never tokenizes the store.
+- Vector work (`similarities`) and keyword work (`keyword_counts`)
+  stay behind `RecallSession`. This module never holds a whole-store
+  embedding dict and never tokenizes the store.
 """
 
 import logging
@@ -125,16 +125,12 @@ def run_recall(
             except Exception as exc:
                 logger.warning(
                     f'session.similarities failed, similarity signal'
-                    f' unavailable: {exc}')
-            try:
-                vector_hits = session.vector_anchors(query_vec, k=vector_k)
-            except Exception as exc:
-                logger.warning(
-                    f'session.vector_anchors failed, no vector'
-                    f' anchors this request: {exc}')
-                vector_hits = []
-        else:
-            vector_hits = []
+                    f' and vector anchors unavailable: {exc}')
+
+    vector_hits = sorted(
+        ((sim, vid) for vid, sim in sim_cache.items()
+         if sim > 0.0 and vid in insights_by_id),
+        reverse=True)[:vector_k]
 
     anchor_map: dict[str, tuple[Insight, float, str]] = {}
 
@@ -144,16 +140,14 @@ def run_recall(
         anchor_map[ins.id] = (
             ins, 1.0 / (RRF_K + rank + 1), 'keyword')
 
-    for rank, (vid, _sim) in enumerate(vector_hits):
+    for rank, (_sim, vid) in enumerate(vector_hits):
         rrf_score = 1.0 / (RRF_K + rank + 1)
         if vid in anchor_map:
             ins, old_score, _via = anchor_map[vid]
             anchor_map[vid] = (
                 ins, old_score + rrf_score, 'hybrid')
         else:
-            looked = insights_by_id.get(vid)
-            if looked is not None:
-                anchor_map[vid] = (looked, rrf_score, 'vector')
+            anchor_map[vid] = (insights_by_id[vid], rrf_score, 'vector')
 
     time_sorted = sorted(
         all_insights, key=lambda i: i.created_at, reverse=True)

@@ -26,7 +26,7 @@ The project uses Poetry. `poetry run <cmd>` runs a command inside the project en
 - A new setting is one `INSTALLABLE_KEYS` entry, plus an `INSTALL_DEFAULTS` row when it has a default. A secret also goes in `SECRET_VARS`, which `memman uninstall` strips from the env file and `memman config show` redacts.
 - `config.get` has no code default. It reads the env file only and returns `None` for a missing key. `config.require` raises `ConfigError`, whose message directs the user to run `memman install`.
 - Installation copies a missing key from the shell once. It reads the `MEMMAN_` name first, then, for `MEMMAN_API_KEY` on an OpenRouter endpoint, `OPENROUTER_API_KEY`. A value already in the file takes precedence.
-- Process variables (`MEMMAN_DATA_DIR`, `MEMMAN_STORE`, `MEMMAN_WORKER`, `MEMMAN_DEBUG`, `MEMMAN_SCHEDULER_KIND`, `MEMMAN_AUTHOR`) and tuning variables (`MEMMAN_EMBED_SWAP_BATCH_SIZE`, `MEMMAN_EMBED_SWAP_INDEX_TIMEOUT`, `MEMMAN_REINDEX_TIMEOUT`) come from `os.environ` and never reach the env file.
+- Process variables (`MEMMAN_DATA_DIR`, `MEMMAN_STORE`, `MEMMAN_WORKER`, `MEMMAN_DEBUG`, `MEMMAN_SCHEDULER_KIND`, `MEMMAN_AUTHOR`) and the tuning variable `MEMMAN_EMBED_SWAP_BATCH_SIZE` come from `os.environ` and never reach the env file.
 - `memman doctor` runs `env_completeness`, which warns when the env file lacks an `INSTALLABLE_KEYS` entry, and `optional_extras`, which reports which `memman[...]` extras can be imported. `env_completeness` skips `MEMMAN_API_KEY` on a loopback endpoint, the three backup settings, and `MEMMAN_DEFAULT_POSTGRES_DSN` unless the default backend is `postgres`.
 
 ### Variable reference
@@ -64,9 +64,7 @@ The `Type` column says where each variable comes from:
 | `MEMMAN_DEBUG`                    | process   | none                             | A true value (`1`, `true`, `yes`, `on`) turns the trace on, and any other value turns it off. When unset, the `memman scheduler debug` state in `~/.memman/debug.state` applies.                                 |
 | `MEMMAN_SCHEDULER_KIND`           | process   | none                             | `serve` selects serve mode instead of systemd or launchd.                                                                                                                                                        |
 | `MEMMAN_WORKER`                   | process   | none                             | The scheduler unit and `memman scheduler serve` set `1`, which adds the rotating `<data dir>/logs/memman.log`.                                                                                                   |
-| `MEMMAN_REINDEX_TIMEOUT`          | process   | `180`                            | Seconds allowed for the Postgres HNSW index build when a store opens. A build that times out is dropped and rebuilt on the next open.                                                                            |
 | `MEMMAN_EMBED_SWAP_BATCH_SIZE`    | process   | `200`                            | Memories per batch in `memman embed swap`.                                                                                                                                                                       |
-| `MEMMAN_EMBED_SWAP_INDEX_TIMEOUT` | process   | `0` (no limit)                   | Seconds allowed for the Postgres HNSW index build at the start of `memman embed swap`.                                                                                                                           |
 
 ## Conventions
 

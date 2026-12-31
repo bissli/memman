@@ -23,6 +23,7 @@ from memman.embed.fingerprint import write_fingerprint
 from memman.migrate import MigrateInsight
 from memman.pipeline.enrich import enrich_pending
 from memman.queue import queue_db
+from memman.search.recall import ANCHOR_TOP_K, RERANK_SHORTLIST, run_recall
 from memman.setup import claude as claude_setup
 from memman.setup import scheduler as sched_mod
 from memman.setup.codex import install_codex
@@ -31,7 +32,7 @@ from memman.store.db import list_local_store_dirs, read_active, store_dir
 from memman.store.db import write_active
 from memman.store.errors import StoreMissingError
 from memman.store.model import Insight
-from memman.store.sqlite import SqliteRecallSession, open_sqlite_backend
+from memman.store.sqlite import open_sqlite_backend
 from tests.conftest import EMBEDDING_DIM, _set_env_file_value, _vec
 from tests.conftest import force_drain, invoke, queued_contents
 from tests.embed.test_swap_cli import _FakeTargetProvider
@@ -191,66 +192,39 @@ def test_recall_on_a_branch_sees_old_and_new_parent_rows(mm_runner):
     assert 'polls the queue every minute' in result.output
 
 
-def test_vector_anchors_fill_k_when_hidden_rows_lead_the_parent(mm_runner):
-    """Verify the anchor list holds k visible ids past hidden parent rows.
+def test_vector_channel_fills_past_hidden_parent_rows(mm_runner):
+    """Verify hidden parent rows take no slot of the vector channel.
 
-    Mutation: hidden ids filtered after the cut to k, or the parent
-        asked for only k.
-    Oracle: four parent rows at hand-set cosines to the query; the
-        branch hides the two nearest, so the next two are the answer.
+    Mutation: the channel cut to its size before the rows the branch
+        hides are dropped, which leaves only the time channel's rows.
+    Oracle: a full channel of hidden parent rows nearest the query,
+        and five more visible rows than the time channel holds.
     """
     _, data_dir = mm_runner
     branch = _branch(data_dir)
-    rows = [
-        _row(f'p{n}', f'row {n}', _vec(1.0, 0.1 * n)) for n in range(1, 5)]
-    with open_sqlite_backend('default', data_dir) as parent:
-        for row in rows:
+    hidden = [
+        _row(f'hidden-{n}', f'row {n}', _vec(1.0, 0.001 * n))
+        for n in range(RERANK_SHORTLIST)
+        ]
+    visible = [
+        _row(f'visible-{n}', f'row {n}', _vec(1.0, 1.0 + 0.01 * n))
+        for n in range(ANCHOR_TOP_K + 5)
+        ]
+    with open_sqlite_backend('default', data_dir) as parent, \
+            parent.transaction():
+        for row in hidden + visible:
             parent.nodes.insert_raw(row)
-    with open_sqlite_backend(branch, data_dir) as backend:
-        for row in rows[:2]:
+    with open_sqlite_backend(branch, data_dir) as backend, \
+            backend.transaction():
+        for row in hidden:
             backend.nodes.insert_raw(
                 dataclasses.replace(row, deleted_at=CREATED))
 
-    with factory.open_backend(branch, data_dir) as overlay, \
-            overlay.recall_session() as session:
-        anchors = session.vector_anchors(_vec(1.0), k=2)
+    with factory.open_backend(branch, data_dir) as overlay:
+        resp = run_recall(overlay, 'zzz', _vec(1.0), 0)
 
-    assert [row_id for row_id, _ in anchors] == ['p3', 'p4']
-
-
-def test_vector_anchors_over_ask_the_parent_by_copies_only(
-        mm_runner, monkeypatch):
-    """Verify the parent is asked for k plus the copies, not every branch id.
-
-    Mutation: the over-ask counting every branch id, which past a few
-        hundred branch-only rows pushes Postgres past its ef_search cap.
-    Oracle: a stub that records the k of each call; the branch holds
-        three branch-only rows and one copy.
-    """
-    _, data_dir = mm_runner
-    branch = _branch(data_dir)
-    copied = _row('p1', 'parent row', _vec(1.0))
-    with open_sqlite_backend('default', data_dir) as parent:
-        parent.nodes.insert_raw(copied)
-    with open_sqlite_backend(branch, data_dir) as backend:
-        backend.nodes.insert_raw(dataclasses.replace(copied, deleted_at=CREATED))
-        for n in range(3):
-            backend.nodes.insert_raw(_row(f'b{n}', f'branch row {n}', _vec(0.5)))
-    asked = []
-    real_anchors = SqliteRecallSession.vector_anchors
-
-    def recording_anchors(self, query_vec, *, k=10):
-        asked.append(k)
-        return real_anchors(self, query_vec, k=k)
-
-    monkeypatch.setattr(
-        SqliteRecallSession, 'vector_anchors', recording_anchors)
-
-    with factory.open_backend(branch, data_dir) as overlay, \
-            overlay.recall_session() as session:
-        session.vector_anchors(_vec(1.0), k=5)
-
-    assert sorted(asked) == [5, 6]
+    assert {r['insight'].id for r in resp['results']} == {
+        row.id for row in visible}
 
 
 def test_basic_query_with_a_negative_limit_returns_every_visible_row(

@@ -3,11 +3,10 @@
 Validates the primitives a future Postgres backend depends on:
 
 1. `vector(512)` round-trip with a Voyage-shaped 512-dim list[float].
-2. HNSW index correctness (top-5 against an exact seqscan).
-3. `pg_try_advisory_lock` contention: only one connection wins.
-4. `SET search_path` persists across cursor close in autocommit
+2. `pg_try_advisory_lock` contention: only one connection wins.
+3. `SET search_path` persists across cursor close in autocommit
    mode (pool-reuse hazard documentation).
-5. Advisory lock released on connection close (no explicit unlock
+4. Advisory lock released on connection close (no explicit unlock
    needed -- the crash-recovery mechanism `reembed_lock` and
    `swap_lock` rely on).
 
@@ -20,20 +19,15 @@ import random
 import socket
 from typing import Any
 
-import numpy as np
 import pytest
 
 psycopg = pytest.importorskip('psycopg')
 pytest.importorskip('pgvector')
 
-from memman.embed.fingerprint import META_KEY, seed_default_fingerprint
-from memman.search.recall import run_recall
 from memman.store import postgres as pg_mod
 from memman.store.errors import BackendError
-from memman.store.model import Insight
-from memman.store.postgres import _ensure_baseline_schema, _ensure_hnsw_index
 from memman.store.postgres import _read_stored_dim, _store_schema
-from memman.store.postgres import drop_postgres_store, open_postgres_backend
+from memman.store.postgres import open_postgres_backend
 from pgvector.psycopg import register_vector
 from tests.fixtures.postgres import SCHEMA, connection_pair
 from tests.fixtures.postgres import simulate_connection_drop, wait_for
@@ -85,53 +79,6 @@ def test_vector_512_round_trip(pg_conn):
     for a, b in zip(original, roundtripped):
         assert abs(a - b) < 1e-5, (
             'pgvector float32 truncation should be < 1e-5 per dim')
-
-
-def test_hnsw_top5_correctness(pg_conn):
-    """Verify the HNSW top-5 matches the sequential-scan top-5.
-
-    Mutation: Ordering by a different operator than the index was built for
-        (`<->` or `<#>` against `vector_cosine_ops`), or an index that ranks by
-        descending distance.
-    Oracle: The top-5 ids from the same query with `enable_seqscan = on`, which
-        is exact; at least 4 of 5 ids must agree.
-    """
-    register_vector(pg_conn)
-    with pg_conn.cursor() as cur:
-        cur.execute(f'set search_path = {SCHEMA}, public')
-        cur.execute(
-            'create table corpus ('
-            ' id integer primary key,'
-            ' embedding vector(512))')
-        rows = [
-            (i, _voyage_shape_vector(seed=i))
-            for i in range(100)
-            ]
-        cur.executemany(
-            'insert into corpus (id, embedding) values (%s, %s)',
-            rows)
-        cur.execute(
-            'create index hnsw_corpus on corpus'
-            ' using hnsw (embedding vector_cosine_ops)')
-        query_vec = np.asarray(_voyage_shape_vector(seed=7))
-        cur.execute('set enable_seqscan = on')
-        cur.execute(
-            'select id, 1 - (embedding <=> %s) as sim from corpus'
-            ' order by embedding <=> %s limit 5',
-            (query_vec, query_vec))
-        seqscan_top5 = [r[0] for r in cur.fetchall()]
-        cur.execute('set enable_seqscan = off')
-        cur.execute(
-            'select id from corpus'
-            ' order by embedding <=> %s limit 5',
-            (query_vec,))
-        index_top5 = [r[0] for r in cur.fetchall()]
-    assert len(seqscan_top5) == 5
-    assert len(index_top5) == 5
-    overlap = len(set(seqscan_top5) & set(index_top5))
-    assert overlap >= 4, (
-        f'HNSW top-5 should match seqscan top-5 in >=4 of 5'
-        f' (got {overlap}); index={index_top5} seq={seqscan_top5}')
 
 
 def test_pg_try_advisory_lock_contention(pg_dsn):
@@ -255,148 +202,6 @@ def _pg_store_backend(pg_dsn):
                 cur.execute(f'drop schema if exists {schema} cascade')
 
 
-def test_hnsw_partial_index_built_concurrently(
-        _pg_store_backend):
-    """Verify the store builds a valid partial HNSW index with cosine ops.
-
-    Mutation: Building the index with `vector_l2_ops`, without the `deleted_at`
-        predicate, or leaving an invalid index behind.
-    Oracle: The catalog: pg_index.indisvalid, pg_am.amname, and pg_get_indexdef
-        for the named index.
-    """
-    backend, pg_dsn, store_name = _pg_store_backend
-    schema = _store_schema(store_name)
-    with psycopg.connect(pg_dsn, autocommit=True) as conn:
-        with conn.cursor() as cur:
-            cur.execute(
-                'select i.indisvalid, am.amname,'
-                ' pg_get_indexdef(i.indexrelid)'
-                ' from pg_index i'
-                ' join pg_class c on c.oid = i.indexrelid'
-                ' join pg_am am on am.oid = ('
-                '   select relam from pg_class'
-                '   where oid = i.indexrelid)'
-                ' where c.relname = %s',
-                (f'idx_insights_hnsw_{schema}',))
-            row = cur.fetchone()
-    assert row is not None, 'HNSW index missing'
-    assert row[0] is True, 'HNSW index is invalid'
-    assert row[1] == 'hnsw'
-    indexdef = row[2]
-    assert 'vector_cosine_ops' in indexdef
-    assert 'deleted_at IS NULL' in indexdef
-
-
-def test_reindex_drops_invalid_hnsw_remnant(pg_dsn):
-    """Verify _ensure_hnsw_index replaces an invalid HNSW remnant.
-
-    An aborted concurrent build leaves an index with `indisvalid = false` under
-    the same name.
-
-    Mutation: Dropping the invalid-remnant check, so `create index if not
-        exists` sees the name, skips, and leaves the broken index in place.
-    Oracle: pg_index.indisvalid read before (False, forced by update) and after
-        (True) the call.
-    """
-    store_name = 'pg_remnant'
-    schema = _store_schema(store_name)
-    _ensure_baseline_schema(pg_dsn, store_name, dim=512)
-    index_name = f'idx_insights_hnsw_{schema}'
-    with psycopg.connect(pg_dsn, autocommit=True) as conn:
-        with conn.cursor() as cur:
-            cur.execute(f'drop index if exists {schema}.{index_name}')
-            cur.execute(
-                f'create index {index_name}'
-                f' on {schema}.insights'
-                f' using hnsw (embedding vector_cosine_ops)'
-                f' where deleted_at IS NULL')
-            cur.execute(
-                'update pg_index set indisvalid = false'
-                ' where indexrelid = ('
-                '  select oid from pg_class where relname = %s)',
-                (index_name,))
-            cur.execute(
-                'select indisvalid from pg_index where indexrelid = ('
-                '  select oid from pg_class where relname = %s)',
-                (index_name,))
-            assert cur.fetchone()[0] is False
-    _ensure_hnsw_index(pg_dsn, schema)
-    with psycopg.connect(pg_dsn, autocommit=True) as conn:
-        with conn.cursor() as cur:
-            cur.execute(
-                'select indisvalid from pg_index where indexrelid = ('
-                '  select oid from pg_class where relname = %s)',
-                (index_name,))
-            row = cur.fetchone()
-    with psycopg.connect(pg_dsn, autocommit=True) as conn:
-        with conn.cursor() as cur:
-            cur.execute(f'drop schema if exists {schema} cascade')
-    assert row is not None
-    assert row[0] is True
-
-
-def test_postgres_recall_issues_pgvector_distance_operator(
-        tmp_path, pg_dsn, monkeypatch):
-    """Postgres recall issues an HNSW-shaped pgvector anchor query.
-
-    Mutation: replacing the indexed anchor query with a
-        sequential-scan equivalent that returns the same rows - the
-        exact regression a bare `<=>` substring check cannot see,
-        because `RecallSession.similarities` also emits `<=>` in an
-        unordered full-table scan that HNSW cannot serve.
-    Oracle: the captured SQL, required to carry `<=>` inside an
-        `order by` AND a `limit`, which is the only shape the HNSW
-        index answers.
-    """
-    drop_postgres_store('hnsw_smoke', pg_dsn)
-    backend = open_postgres_backend('hnsw_smoke', pg_dsn, create=True)
-    backend.meta.set(META_KEY, seed_default_fingerprint().to_json())
-
-    n_insights = 10
-    for i in range(n_insights):
-        ins = Insight(
-            id=f'hs-{i:02d}',
-            content=f'document {i} alpha bravo charlie',
-            created_at=None, updated_at=None,
-            deleted_at=None)
-        backend.nodes.insert(ins)
-        backend.nodes.update_embedding(
-            ins.id, _voyage_shape_vector(seed=i), 'voyage-3-lite')
-
-    captured_sql: list[str] = []
-    real_execute = psycopg.Cursor.execute
-
-    def spy(self: psycopg.Cursor, query: Any, *args: Any, **kwargs: Any) -> Any:
-        captured_sql.append(str(query))
-        return real_execute(self, query, *args, **kwargs)
-
-    monkeypatch.setattr(psycopg.Cursor, 'execute', spy)
-
-    try:
-        run_recall(
-            backend, query='document alpha',
-            query_vec=_voyage_shape_vector(seed=999),
-            limit=5)
-    finally:
-        backend.close()
-        drop_postgres_store('hnsw_smoke', pg_dsn)
-
-    pgvector_ops = [s for s in captured_sql if '<=>' in s]
-    assert pgvector_ops, (
-        f'pgvector distance operator <=> never appeared in '
-        f'{len(captured_sql)} SQL statements during Postgres recall. '
-        f'HNSW is dead code. Sample SQL: {captured_sql[:5]}')
-
-    def _is_hnsw_shaped(sql: str) -> bool:
-        lowered = ' '.join(sql.lower().split())
-        after_order = lowered.partition('order by')[2]
-        return '<=>' in after_order and 'limit' in after_order
-
-    assert any(_is_hnsw_shaped(s) for s in pgvector_ops), (
-        f'`<=>` appears but never inside an `order by ... limit`, so '
-        f'no statement can use the HNSW index. Sample: {pgvector_ops[:3]}')
-
-
 def test_reembed_lock_session_scoped_and_releases_on_close(
         pg_dsn):
     """Verify `reembed_lock` denies a second holder until release.
@@ -472,55 +277,6 @@ def test_lock_connection_sets_client_tcp_keepalive(
             with conn.cursor() as cur:
                 cur.execute(f'drop schema if exists {schema} cascade')
     assert keepidle == [30]
-
-
-def test_memman_reindex_timeout_caps_hnsw_build(
-        pg_dsn, monkeypatch):
-    """Verify MEMMAN_REINDEX_TIMEOUT caps the HNSW build.
-
-    Mutation: Ignoring the env var (the default 180s applies), or issuing `set
-        statement_timeout` after `create index concurrently`, so a stuck build
-        is never capped.
-    Oracle: The statements captured from Cursor.execute: a `7s` timeout appears
-        at a lower index than the create statement.
-    """
-    store_name = 'pg_timeout'
-    schema = _store_schema(store_name)
-    with psycopg.connect(pg_dsn, autocommit=True) as conn:
-        with conn.cursor() as cur:
-            cur.execute(f'drop schema if exists {schema} cascade')
-    _ensure_baseline_schema(pg_dsn, store_name, dim=512)
-
-    monkeypatch.setenv('MEMMAN_REINDEX_TIMEOUT', '7')
-    captured: list[str] = []
-    real_execute = psycopg.Cursor.execute
-
-    def spy(self: psycopg.Cursor, sql: Any, *args: Any, **kwargs: Any) -> Any:
-        captured.append(str(sql))
-        return real_execute(self, sql, *args, **kwargs)
-
-    monkeypatch.setattr(psycopg.Cursor, 'execute', spy)
-
-    try:
-        _ensure_hnsw_index(pg_dsn, schema)
-    finally:
-        with psycopg.connect(pg_dsn, autocommit=True) as conn:
-            with conn.cursor() as cur:
-                cur.execute(f'drop schema if exists {schema} cascade')
-
-    set_idx = next(
-        (i for i, s in enumerate(captured)
-         if "statement_timeout = '7s'" in s.lower()), None)
-    create_idx = next(
-        (i for i, s in enumerate(captured)
-         if 'create index concurrently' in s.lower()), None)
-    assert set_idx is not None, (
-        f'expected SET statement_timeout in: {captured}')
-    assert create_idx is not None, (
-        f'expected CREATE INDEX CONCURRENTLY in: {captured}')
-    assert set_idx < create_idx, (
-        f'SET statement_timeout must precede CREATE INDEX;'
-        f' captured order: {captured}')
 
 
 def test_read_stored_dim_distinguishes_absent_from_unreachable(

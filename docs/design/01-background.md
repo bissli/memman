@@ -71,7 +71,7 @@ Recall follows these rules:
 | Backend  | Installation                      | Store layout                        | Vector search                      |
 | -------- | --------------------------------- | ----------------------------------- | ---------------------------------- |
 | SQLite   | Included by default               | One `memman.db` per store           | Matrix product over stored vectors |
-| Postgres | `pipx install 'memman[postgres]'` | One `store_<name>` schema per store | pgvector with HNSW candidate index |
+| Postgres | `pipx install 'memman[postgres]'` | One `store_<name>` schema per store | pgvector scan of stored vectors    |
 
 SQLite requires no database server. Write-ahead logging allows recall to read while the worker commits. Both backends save each memory and any replacement link in one transaction and implement the same storage interface.
 
