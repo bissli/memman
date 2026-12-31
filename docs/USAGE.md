@@ -580,7 +580,7 @@ memman scheduler debug on|off|status
 
 **Interval.** `MEMMAN_INTERVAL` holds the seconds between worker runs. On systemd and launchd, `scheduler interval --seconds N` takes effect at once, and `config set MEMMAN_INTERVAL N` at the next `memman install` or `memman scheduler install`. In serve mode, both take effect when the loop restarts without `--interval`. Installation refuses a stored value the host's scheduler cannot run, before it changes the hooks, `settings.json`, or the unit.
 
-**Serve mode.** Hosts without systemd or launchd use `MEMMAN_SCHEDULER_KIND=serve`. The loop reads its interval from `--interval`, then the installed `MEMMAN_INTERVAL`, then 60. An interval of zero runs drains without a pause. In this mode `scheduler interval` only records the value. SIGTERM or SIGINT stops it after the current memory, with exit code zero.
+**Serve mode.** Hosts without systemd or launchd use `MEMMAN_SCHEDULER_KIND=serve`. The loop reads its interval from `--interval`, then the installed `MEMMAN_INTERVAL`, then 60. An interval of zero runs drains without a pause. In this mode `scheduler interval` only records the value. SIGTERM or SIGINT stops the loop after the current memory. Before the loop exits with code zero, it still runs maintenance, the daily model check, and a backup that is due.
 
 **Debug output.** `debug on` updates `~/.memman/debug.state`. Later drains write `~/.memman/logs/debug.log` at mode 0600, including raw model requests, responses, and memory content. `debug off` stops tracing and retains the file. The process-environment variable `MEMMAN_DEBUG` overrides the state file.
 

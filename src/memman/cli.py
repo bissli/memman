@@ -1180,9 +1180,8 @@ _STOP_REQUESTED = False
 def _request_stop() -> None:
     """Flip the module-level stop flag.
 
-    Polled by the serve loop and `_drain_queue`'s inner row loop so a
-    SIGTERM during a long drain exits within seconds rather than the
-    full per-row timeout.
+    The serve loop and `_drain_queue`'s row loop poll it, so a SIGTERM
+    during a long drain claims no further row.
     """
     global _STOP_REQUESTED
     _STOP_REQUESTED = True
@@ -1298,8 +1297,8 @@ def scheduler_serve(ctx: click.Context, interval: int | None,
 
     Used as PID 1 in containers and by hosts where systemd/launchd are
     not available (set MEMMAN_SCHEDULER_KIND=serve). On SIGTERM/SIGINT
-    the current drain finishes (bounded by the per-iteration timeout)
-    and the process exits 0.
+    the loop claims no further memory, finishes its pass, a backup that
+    is due included, and exits 0.
 
     Resolution order for the iteration interval:
       1. `--interval` flag (when passed)
