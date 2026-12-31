@@ -1248,6 +1248,45 @@ def test_install_leaves_unreadable_settings_untouched(
     assert os.listdir(config_dir) == ['settings.json']
 
 
+@pytest.mark.parametrize(('settings_data', 'problem'), [
+    ({'hooks': ['mine']}, 'hooks: expected an object, found list'),
+    ({'hooks': {'SessionStart': {'mine': 1}}},
+     'hooks.SessionStart: expected a list, found dict'),
+    ({'hooks': {'UserPromptSubmit': 'mine'}},
+     'hooks.UserPromptSubmit: expected a list, found str'),
+    ({'hooks': {'PreToolUse': {'mine': 1}}},
+     'hooks.PreToolUse: expected a list, found dict'),
+    ({'permissions': ['mine']},
+     'permissions: expected an object, found list'),
+    ({'permissions': {'allow': 'mine'}},
+     'permissions.allow: expected a list, found str'),
+    ], ids=['hooks', 'session', 'prompt', 'tool', 'permissions', 'allow'])
+def test_install_refuses_a_settings_value_it_cannot_extend(
+        tmp_path, monkeypatch, settings_data, problem):
+    """Verify install stops, changing nothing, on a wrong-typed value.
+
+    Mutation: a value that is not a list replaced by an empty one, so the
+        user's setting is lost; or the check placed after the skill and
+        hook links, or left to a traceback.
+    Oracle: the file's text from before the install, a hand-written
+        message, and the absent skill and hook directories.
+    """
+    config_dir = tmp_path / '.claude'
+    config_dir.mkdir()
+    settings = config_dir / 'settings.json'
+    original = json.dumps(settings_data)
+    settings.write_text(original)
+    monkeypatch.setenv('HOME', str(tmp_path))
+
+    with pytest.raises(click.ClickException, match=re.escape(problem)):
+        claude_setup._install_claude_code(
+            {'config_dir': str(config_dir)},
+            data_dir=str(tmp_path / 'memman'), no_wizard=True)
+
+    assert settings.read_text() == original
+    assert os.listdir(config_dir) == ['settings.json']
+
+
 def test_install_names_settings_when_the_write_fails(tmp_path, monkeypatch):
     """A failed settings write is one error line that names the file.
 

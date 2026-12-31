@@ -29,10 +29,10 @@ from memman.setup.scheduler import memman_binary_path
 from memman.setup.scheduler import uninstall as uninstall_scheduler
 from memman.setup.scheduler import uninstall_backup
 from memman.setup.settings import _contains_memman, add_claude_hooks_selective
-from memman.setup.settings import add_memman_permission, read_json_file
-from memman.setup.settings import remove_claude_hooks, remove_if_empty
-from memman.setup.settings import remove_memman_permission, write_json_file
-from memman.setup.settings import write_or_remove_json_file
+from memman.setup.settings import add_memman_permission, check_settings_types
+from memman.setup.settings import read_json_file, remove_claude_hooks
+from memman.setup.settings import remove_if_empty, remove_memman_permission
+from memman.setup.settings import write_json_file, write_or_remove_json_file
 from memman.store.db import read_active
 from memman.store.errors import BackendError
 from memman.store.factory import open_backend, store_exists
@@ -230,6 +230,7 @@ def _install_claude_code(env: dict, data_dir: str,
     settings_path = os.path.join(config_dir, 'settings.json')
     try:
         data = read_json_file(settings_path)
+        check_settings_types(data)
     except (OSError, ValueError) as exc:
         raise click.ClickException(
             f'cannot read {settings_path}: {exc}; fix it or move it'

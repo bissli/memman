@@ -257,6 +257,37 @@ def remove_claude_hooks(
         data.pop('hooks', None)
 
 
+def check_settings_types(data: dict) -> None:
+    """Refuse settings whose values the install cannot add entries to.
+
+    Parameters
+    ----------
+    data : dict
+        Parsed Claude Code settings. A missing key passes, and a null
+        value does not.
+
+    Raises
+    ------
+    ValueError
+        `hooks` or `permissions` is not an object, or
+        `permissions.allow` or the value of a hook event memman
+        registers is not a list. The message names the first such key.
+    """
+    for section, keys in (
+            ('hooks', ('SessionStart', 'UserPromptSubmit', 'PreToolUse')),
+            ('permissions', ('allow',))):
+        values = data.get(section, {})
+        if not isinstance(values, dict):
+            raise ValueError(
+                f'{section}: expected an object, found {type(values).__name__}')
+        for key in keys:
+            value = values.get(key, [])
+            if not isinstance(value, list):
+                raise ValueError(
+                    f'{section}.{key}: expected a list,'
+                    f' found {type(value).__name__}')
+
+
 def add_claude_hooks_selective(
         data: dict, hooks_dir: str,
         remind: bool = False,
@@ -308,11 +339,7 @@ def add_claude_hooks_selective(
             }
         if matcher:
             entry['matcher'] = matcher
-        arr = hooks.get(event, [])
-        if not isinstance(arr, list):
-            arr = []
-        arr.append(entry)
-        hooks[event] = arr
+        hooks.setdefault(event, []).append(entry)
 
 
 _PERMISSION_SECTIONS = ('allow', 'deny', 'ask')
