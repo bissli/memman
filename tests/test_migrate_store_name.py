@@ -299,6 +299,28 @@ def test_migrate_to_sqlite_refuses_unhostable_name(runner, monkeypatch):
     assert leaked == [], leaked
 
 
+def test_migrate_refuses_a_name_with_a_capital_letter(runner, monkeypatch):
+    """A mixed-case store keeps its SQLite files instead of moving.
+
+    Mutation: `_store_schema` accepting the name. Postgres folds the
+        unquoted `store_MixCase` to `store_mixcase`, so every later
+        lookup misses the schema: the store opens as missing, and a
+        second migration skips the drop and doubles the log.
+    Oracle: the refusal and the lower-case name it offers.
+    """
+    _, data_dir = runner
+    _seed_store(data_dir, 'MixCase')
+    _stub_postgres(monkeypatch)
+
+    result = invoke(
+        runner, ['migrate', '--store', 'MixCase', '--to', 'postgres',
+                 '--dry-run'])
+
+    assert result.exit_code == 1, result.output
+    assert 'capital letter' in result.output
+    assert "create 'mixcase'" in result.output
+
+
 def test_portable_suggestion_is_always_creatable():
     """Every suggestion clears both name rules, not just the SQL one.
 

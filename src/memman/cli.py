@@ -4082,7 +4082,7 @@ def migrate(
             todo.remove(s)
 
     # Notes:
-    # - `_store_schema` refuses on character class and on length, so
+    # - `_store_schema` refuses on character class, case and length, so
     #   the remedy quotes its message. A hardcoded character-class
     #   reason would misdescribe a name refused only for length.
     # - The rewrite is not injective and does not shorten, so it can

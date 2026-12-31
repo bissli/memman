@@ -38,17 +38,17 @@ def portable_store_name(name: str) -> str:
     Returns
     -------
     str
-        `name` with every character outside `[A-Za-z0-9_]` replaced
-        by an underscore, prefixed with `s_` unless it then opens on
-        a letter.
+        `name` in lower case, with every character outside
+        `[a-z0-9_]` replaced by an underscore, prefixed with `s_`
+        unless it then opens on a letter.
 
     Notes
     -----
     - Suggestion text only; the caller renames nothing.
-    - Not unique: `a-b` and `a_b` both yield `a_b`, which may name a
+    - Not unique: `a-b` and `A_b` both yield `a_b`, which may name a
       different live store.
     """
-    portable = re.sub(r'[^A-Za-z0-9_]', '_', name)
+    portable = re.sub(r'[^a-z0-9_]', '_', name.lower())
     # The result must pass `_check_identifier` and `valid_store_name`,
     # since an operator types it into `memman store create`. A leading
     # digit or underscore takes the prefix for that reason.

@@ -416,7 +416,7 @@ memman store merge work__rearch_7f3a   # replay the branch into work, then delet
 memman store drop work__rearch_7f3a    # list the branch's own rows, then delete it
 ```
 
-- A store name starts with a letter or digit and continues with letters, digits, `_`, or `-`. A Postgres store also needs a name that is a valid SQL identifier. `store create` refuses a name holding `__`, which marks a branch.
+- A store name starts with a letter or digit and continues with letters, digits, `_`, or `-`. A Postgres store also needs a name that is a valid SQL identifier with no capital letter. `store create` refuses a name holding `__`, which marks a branch.
 - A store exists once `store create` has made it. Every command that opens a store, `remember` and `replace` included, refuses a store that does not exist with `store "<name>" does not exist (create it with memman store create <name>)` and writes nothing: no directory, no Postgres schema, no env key. `memman install` creates the store the active-store file names.
 - `store use` accepts only an existing store, and refuses a branch.
 - `store remove` asks first unless the call passes `--yes`. It refuses the store named in the active-store file. It deletes the store's data, its queued writes, and its `MEMMAN_BACKEND_<store>`, `MEMMAN_POSTGRES_DSN_<store>`, and `MEMMAN_RERANK_ENABLED_<store>` keys. It refuses a branch and names `store merge` and `store drop`. It refuses a store that holds a `branch_token:<branch>` meta key, the mark of an open branch on this host or another. It lists each such key. It marks a key whose branch this data dir made and does not hold, which `store drop <branch>` clears, and a key another host or data dir made, which only that host's merge or drop ends. When it cannot read a SQLite store's file, it skips these checks and removes the store.
@@ -488,7 +488,7 @@ memman migrate --all --yes               # every store, no prompt
 - The command skips a store already on the target backend and says so.
 - It refuses a store with an embedding swap in progress. The message names the fix: `memman --store <store> embed swap --resume` finishes the swap, and `--abort` discards it.
 - `--to postgres` refuses a store with an unfinished `embed reembed`, or with a current memory whose vector width differs from the store's fingerprint. The message names the fix: `memman --store <store> embed reembed`, which converts every SQLite store to `MEMMAN_EMBED_MODEL`. A replaced or deleted memory with such a vector migrates without the vector.
-- It refuses a store whose name is not a valid Postgres identifier, or skips it under `--all`, and the message names a fix, such as a portable name to create and migrate.
+- It refuses a store whose name is not a valid Postgres identifier or holds a capital letter, or skips it under `--all`, and the message names a fix, such as a portable name to create and migrate.
 - A migration in the other direction reverses the change. `memman doctor` checks the result: its `stale_post_migrate_source` check warns when SQLite files remain in a store that routes to Postgres.
 
 ---

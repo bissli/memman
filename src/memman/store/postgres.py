@@ -74,10 +74,17 @@ def _store_schema(name: str) -> str:
     Raises
     ------
     ConfigError
-        When `name` is not a SQL identifier, or when the prefixed
-        schema would exceed `PG_NAME_MAX_CHARS`.
+        When `name` is not a SQL identifier, when it holds a capital
+        letter, or when the prefixed schema would exceed
+        `PG_NAME_MAX_CHARS`.
     """
     _check_identifier(name)
+    # Postgres folds an unquoted identifier to lower case, so a lookup
+    # by the name as given would miss the schema.
+    if name != name.lower():
+        raise ConfigError(
+            f'store name {name!r} holds a capital letter, which postgres'
+            f' folds to lower case')
     schema = f'store_{name}'
     # Postgres truncates an over-long identifier silently, so two
     # names differing only past the limit would share one schema.
