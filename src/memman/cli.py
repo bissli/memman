@@ -1359,7 +1359,7 @@ def scheduler_serve(ctx: click.Context, interval: int | None,
             interval=interval,
             once=once)
 
-        per_drain_timeout = max(10, interval - 10) if interval > 0 else 300
+        per_drain_timeout = max(60, interval - 10) if interval > 0 else 300
 
         def _settle_queue() -> None:
             """Drain the queue to empty before a backup (bounded).

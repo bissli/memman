@@ -18,6 +18,7 @@ from click.testing import CliRunner
 from memman.cli import cli
 from memman.embed import registry
 from memman.llm.client import get_llm_client
+from memman.queue import enqueue, get_row, mark_done, open_queue_db
 from memman.setup import scheduler as sched_mod
 from tests.conftest import _create_seeded_store
 
@@ -268,6 +269,35 @@ def test_serve_default_interval_runs_one_drain(runner, monkeypatch):
         ['--data-dir', data_dir, 'scheduler', 'serve',
          '--interval', '60', '--once'])
     assert serve_result.exit_code == 0, serve_result.output
+
+
+def test_serve_at_a_short_interval_runs_maintenance(runner, monkeypatch):
+    """Verify serve purges an old done row at an interval under 40 seconds.
+
+    Mutation: a drain timeout cut below the 30 seconds maintenance
+        needs, so a short interval never purges the queue or retries a
+        stranded row.
+    Oracle: the queue row, finished at the epoch, gone after one pass.
+    """
+    monkeypatch.setattr(sched_mod, 'read_state',
+                        lambda: sched_mod.STATE_STARTED)
+    r, data_dir = runner
+    conn = open_queue_db(data_dir)
+    try:
+        row_id = enqueue(conn, store='default', content='an old write')[0]
+        mark_done(conn, row_id)
+        conn.execute(
+            'update queue set processed_at = 0 where id = ?', (row_id,))
+
+        result = r.invoke(
+            cli,
+            ['--data-dir', data_dir, 'scheduler', 'serve',
+             '--interval', '30', '--once'])
+
+        assert result.exit_code == 0, result.output
+        assert get_row(conn, row_id) is None
+    finally:
+        conn.close()
 
 
 @pytest.mark.no_mock_llm
