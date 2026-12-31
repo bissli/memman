@@ -134,9 +134,7 @@ create table if not exists {schema}.oplog (
     detail      text default '',
     created_at  timestamptz not null default now(),
     before      jsonb,
-    after       jsonb,
-    legacy_id   bigint,
-    constraint oplog_legacy_id_key_{schema} unique (legacy_id)
+    after       jsonb
 );
 
 create table if not exists {schema}.meta (
@@ -1662,8 +1660,8 @@ class PostgresMigrator(Migrator):
 
     `gather(store)` reads `store_<store>` schema into a portable
     `MigrationPayload`. `apply(store, payload)` creates the schema
-    (idempotently) and inserts rows in one transaction with
-    `ON CONFLICT DO NOTHING`. `archive` invokes `pg_dump -Fc` for
+    (idempotently) and inserts rows in one transaction, skipping an
+    insight id already there. `archive` invokes `pg_dump -Fc` for
     a recoverable filesystem artifact.
     """
 
@@ -1750,20 +1748,17 @@ class PostgresMigrator(Migrator):
             insights = list(starmap(MigrateInsight, cur.fetchall()))
 
             cur.execute(f"""
-select coalesce(legacy_id, id) as sqlite_id,
-       operation, insight_id, detail, created_at,
-       before, after, id
+select operation, insight_id, detail, created_at, before, after
 from {schema}.oplog
-order by sqlite_id
+order by id
 """)
             oplog = [
                 MigrateOpLog(
-                    id=int(o[7]), operation=o[1],
-                    insight_id=o[2], detail=o[3] or '',
-                    created_at=o[4],
-                    before=dict(o[5]) if o[5] else None,
-                    after=dict(o[6]) if o[6] else None,
-                    legacy_id=int(o[0]))
+                    operation=o[0], insight_id=o[1],
+                    detail=o[2] or '',
+                    created_at=o[3],
+                    before=dict(o[4]) if o[4] else None,
+                    after=dict(o[5]) if o[5] else None)
                 for o in cur.fetchall()]
 
         return MigrationPayload(
@@ -1797,16 +1792,15 @@ order by sqlite_id
                             json.dumps(op.before)
                             if op.before is not None else None,
                             json.dumps(op.after)
-                            if op.after is not None else None,
-                            op.legacy_id) for op in payload.oplog]
+                            if op.after is not None else None)
+                            for op in payload.oplog]
                     with conn.cursor() as cur:
                         cur.executemany(
                             f'insert into {schema}.oplog'
                             ' (operation, insight_id, detail,'
-                            '  created_at, before, after, legacy_id)'
+                            '  created_at, before, after)'
                             ' values (%s, %s, %s, %s, %s::jsonb,'
-                            ' %s::jsonb, %s)'
-                            ' on conflict (legacy_id) do nothing',
+                            ' %s::jsonb)',
                             op_rows)
 
                 meta_rows = list(payload.meta.items())

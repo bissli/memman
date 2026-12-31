@@ -3,9 +3,8 @@
 Verifies the postgres-to-sqlite migration orchestration: pg_dump
 pre-flight, target-dir-absent guard, copy-to-tmp + atomic rename,
 postgres schema archive, env-key flip, and
-warn-only schema drop. Round-trip preservation of insight ids,
-edge keys, and oplog ids (via `coalesce(legacy_id, id)`) is the
-cornerstone test.
+warn-only schema drop. Round-trip preservation of insight ids and
+of the oplog's order is the cornerstone test.
 """
 
 import shutil
@@ -21,7 +20,8 @@ from memman.store.db import open_db, set_meta, store_dir
 from memman.store.model import Insight, format_timestamp
 from memman.store.node import insert_insight
 from memman.store.postgres import PostgresMigrator, _store_schema
-from memman.store.sqlite import SqliteMigrator
+from memman.store.postgres import open_postgres_backend
+from memman.store.sqlite import SqliteMigrator, open_sqlite_backend
 
 psycopg = pytest.importorskip('psycopg')
 
@@ -134,12 +134,14 @@ def test_migrate_to_sqlite_preserves_insight_ids(tmp_path, pg_dsn):
         _drop_schema(pg_dsn, store)
 
 
-def test_migrate_to_sqlite_preserves_oplog_legacy_ids(tmp_path, pg_dsn):
-    """Verify restored oplog ids equal the original sqlite ids.
+def test_round_trip_keeps_the_oplog_newest_first(tmp_path, pg_dsn):
+    """Verify a round-trip lists operations in the order they happened.
 
-    Mutation: the reverse apply numbers oplog rows anew instead of using
-        coalesce(legacy_id, id).
-    Oracle: oplog ids read from the source db before the migration.
+    Mutation: the reverse migration reusing the first SQLite ids, so an
+        operation logged on Postgres sorts below older ones; or either
+        direction copying the rows out of id order.
+    Oracle: the order the operations were logged in. The source ids
+        start above 1, as they do once maintenance trims a log.
     """
 
     store = 'rb_oplog'
@@ -147,49 +149,29 @@ def test_migrate_to_sqlite_preserves_oplog_legacy_ids(tmp_path, pg_dsn):
     source = store_dir(str(tmp_path), store)
     db = open_db(source)
     try:
-        db.conn.execute(
-            "insert into oplog (operation, insight_id, detail, created_at)"
-            " values ('insert', 'rb-X-1', 'seed', '2026-05-01T00:00:00Z')")
+        db.conn.executemany(
+            'insert into oplog (id, operation, created_at)'
+            " values (?, ?, '2026-05-01T00:00:00Z')",
+            [(101, 'first'), (102, 'second')])
     finally:
         db.close()
 
     _drop_schema(pg_dsn, store)
     try:
-        original_oplog_ids = []
-        db = open_db(source)
-        try:
-            original_oplog_ids = [
-                r[0] for r in db.conn.execute(
-                    'select id from oplog order by id').fetchall()
-                ]
-        finally:
-            db.close()
-
-        src_mig = SqliteMigrator(str(tmp_path))
-        src_mig.preflight_source(store)
-        payload = src_mig.gather(store)
-        tgt_mig = PostgresMigrator(dsn=pg_dsn)
-        tgt_mig.preflight_target(store)
-        tgt_mig.apply(store, payload)
+        PostgresMigrator(dsn=pg_dsn).apply(
+            store, SqliteMigrator(str(tmp_path)).gather(store))
         shutil.rmtree(source)
+        with open_postgres_backend(store, pg_dsn) as backend:
+            backend.oplog.log(operation='third', insight_id='', detail='')
+            on_postgres = [e.operation for e in backend.oplog.recent()]
+        SqliteMigrator(str(tmp_path)).apply(
+            store, PostgresMigrator(dsn=pg_dsn).gather(store))
 
-        target = store_dir(str(tmp_path), store)
-        rev_src = PostgresMigrator(dsn=pg_dsn)
-        rev_src.preflight_source(store)
-        rev_payload = rev_src.gather(store)
-        rev_tgt = SqliteMigrator(str(tmp_path))
-        rev_tgt.preflight_target(store)
-        rev_tgt.apply(store, rev_payload)
-
-        db = open_db(target)
-        try:
-            restored_ids = [
-                r[0] for r in db.conn.execute(
-                    'select id from oplog order by id').fetchall()
-                ]
-        finally:
-            db.close()
-        assert restored_ids == original_oplog_ids
+        with open_sqlite_backend(store, str(tmp_path)) as backend:
+            backend.oplog.log(operation='fourth', insight_id='', detail='')
+            on_sqlite = [e.operation for e in backend.oplog.recent()]
+        assert on_postgres == ['third', 'second', 'first']
+        assert on_sqlite == ['fourth', 'third', 'second', 'first']
     finally:
         _drop_schema(pg_dsn, store)
 

@@ -836,19 +836,17 @@ class SqliteMigrator(Migrator):
                 ins.embedding = None
 
             op_rows = conn.execute("""
-select id, operation, insight_id, detail, created_at,
-       before, after
+select operation, insight_id, detail, created_at, before, after
 from oplog
 order by id
 """).fetchall()
             oplog = [
                 MigrateOpLog(
-                    id=int(o[0]), operation=o[1],
-                    insight_id=o[2], detail=o[3] or '',
-                    created_at=parse_timestamp(o[4]),
-                    before=json.loads(o[5]) if o[5] else None,
-                    after=json.loads(o[6]) if o[6] else None,
-                    legacy_id=int(o[0]))
+                    operation=o[0], insight_id=o[1],
+                    detail=o[2] or '',
+                    created_at=parse_timestamp(o[3]),
+                    before=json.loads(o[4]) if o[4] else None,
+                    after=json.loads(o[5]) if o[5] else None)
                 for o in op_rows]
 
         return MigrationPayload(
@@ -874,36 +872,18 @@ order by id
                     ' values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
                     [_raw_values(ins) for ins in payload.insights])
 
-                max_oplog_id = 0
-                for op in payload.oplog:
-                    row = (
-                        op.legacy_id, op.operation, op.insight_id,
-                        op.detail,
+                conn.executemany(
+                    'insert into oplog (operation, insight_id, detail,'
+                    ' created_at, before, after)'
+                    ' values (?, ?, ?, ?, ?, ?)',
+                    [(
+                        op.operation, op.insight_id, op.detail,
                         format_timestamp(op.created_at),
                         json.dumps(op.before)
                         if op.before is not None else None,
                         json.dumps(op.after)
                         if op.after is not None else None)
-                    try:
-                        conn.execute(
-                            'insert into oplog ('
-                            ' id, operation, insight_id, detail,'
-                            ' created_at, before, after)'
-                            ' values (?, ?, ?, ?, ?, ?, ?)',
-                            row)
-                        max_oplog_id = max(max_oplog_id, op.legacy_id)
-                    except sqlite3.IntegrityError:
-                        conn.execute(
-                            'insert into oplog ('
-                            ' operation, insight_id, detail,'
-                            ' created_at, before, after)'
-                            ' values (?, ?, ?, ?, ?, ?)',
-                            row[1:])
-                if max_oplog_id > 0:
-                    conn.execute(
-                        "insert or replace into sqlite_sequence"
-                        " (name, seq) values ('oplog', ?)",
-                        (max_oplog_id,))
+                        for op in payload.oplog])
 
                 meta_rows = list(payload.meta.items())
                 if meta_rows:

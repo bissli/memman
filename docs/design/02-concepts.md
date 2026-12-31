@@ -87,7 +87,6 @@ SQLite's FTS5 index covers all memory content and meta pairs. Triggers maintain 
 | Embeddings           | Little-endian float64 BLOB          | pgvector `vector(N)`, float32                  |
 | Vector lookup        | Matrix product                      | pgvector scan of current memories              |
 | Pending swap vectors | Baseline `embedding_pending` column | Column added during a swap                     |
-| Migration log IDs    | Native oplog ID                     | Additional unique `legacy_id`                  |
 
 Both backends index creation time, deletion time, queue UUID, and oplog time. Composite indexes support pending enrichment and current-memory listings.
 

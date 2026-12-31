@@ -60,23 +60,15 @@ class MigrateInsight:
 
 @dataclass
 class MigrateOpLog:
-    """Full oplog row for migration round-trips.
-
-    `legacy_id` carries the original sqlite row id when a row that
-    began life on sqlite gets exported to postgres; on the reverse
-    direction the sqlite row id is recovered as
-    `coalesce(legacy_id, id)` so id continuity is preserved across
-    repeated round-trips.
+    """An oplog row without its id, which the target assigns.
     """
 
-    id: int
     operation: str
     insight_id: str | None
     detail: str
     created_at: datetime
     before: dict[str, Any] | None
     after: dict[str, Any] | None
-    legacy_id: int | None
 
 
 @dataclass
@@ -85,7 +77,8 @@ class MigrationPayload:
 
     Backend-agnostic. Produced by `Migrator.gather`, consumed by
     `Migrator.apply`. Round-trip preservation between any two
-    backends is the invariant.
+    backends is the invariant. `oplog` runs oldest first, and `apply`
+    keeps that order.
     """
 
     fingerprint: Fingerprint
@@ -155,8 +148,8 @@ class Migrator(abc.ABC):
 
         Creates the store when it is missing. An insight whose id the
         store already holds keeps its stored columns. Every payload
-        oplog row is appended, except on Postgres, which skips a row
-        whose `legacy_id` it already holds. Every meta key is written,
+        oplog row is appended under a new id, so a second `apply` of
+        one payload doubles the log. Every meta key is written,
         replacing a stored value.
 
         Raises
@@ -365,9 +358,8 @@ def _verify_destination_counts(
         expected: dict[str, int]) -> None:
     """Compare destination table counts against captured source counts.
 
-    Checks the post-commit absolute counts: on a re-run against a
-    populated schema, `ON CONFLICT DO NOTHING` makes the per-call
-    insert count only a lower bound.
+    Checks the post-commit absolute counts, so rows left from an
+    earlier run fail the check too.
 
     Parameters
     ----------
