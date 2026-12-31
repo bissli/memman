@@ -230,7 +230,7 @@ At runtime, memman reads endpoint settings from `<data dir>/env` and ignores the
 | Generate a summary                                                               | `MEMMAN_API_KEY`, unless the endpoint permits none. | A rejected request leaves the memory without a summary.                |
 | Rerank recall candidates                                                         | `MEMMAN_API_KEY`, unless the endpoint permits none. | Recall warns and preserves its pre-rerank order.                       |
 
-A normal store session builds the global embedding client as well as the store-bound one, so a command can need the key even when no store uses the global model. Creating a store, or opening one whose model's vector size is not built in, also sends a probe embedding.
+A normal store session builds the global embedding client as well as the store-bound one, so a command can need the key even when no store uses the global model. Creating a store also sends a probe embedding, which gives the model's vector size. The store's fingerprint records the size, so opening the store later sends none.
 
 `remember` uses a separate related-memory lookup that calls no model. Diagnostics and operations such as `embed status`, `embed swap`, `migrate`, and `backup` bypass normal fingerprint initialization. `doctor` checks endpoint configuration and connectivity.
 
@@ -510,7 +510,7 @@ memman log calls [--since 7d]            # agent-verb calls per date and verb
 
 **`status`** prints the store name, its backend, the backends in use, counts of current, replaced, and forgotten memories, the oplog size, and the storage path.
 
-**`doctor`** exits 1 when any check fails and 0 otherwise. It makes one live LLM call and two to four live embedding calls: `embed_probe` sends an availability probe and a test embed, and `embed_fingerprint` sends an availability probe for the store's recorded model, plus a size probe when that model's vector size is not built in.
+**`doctor`** exits 1 when any check fails and 0 otherwise. It makes one live LLM call and up to four live embedding calls: `embed_probe` sends an availability probe and a test embed, and `embed_fingerprint` sends a probe for the store's recorded model, and a second one when the first fails.
 
 | Group              | Checks                                                                                                                                      |
 | ------------------ | ------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -621,7 +621,7 @@ memman scheduler start
 - Without `--stranded-only`, `enrich` processes every current memory. Both modes support SQLite and Postgres and require a stopped scheduler, except with `--dry-run`.
 - The command works in batches of 20 and prints `{processed, remaining}`. `remaining` counts memories still waiting for enrichment after the run.
 - `--stranded-only` selects memories with an enrichment attempt and no completion. `doctor` reports their count as `stranded`.
-- `enrich` refuses a second rebuild on a store while one runs. A run without `--dry-run` holds `drain.lock`, so it also refuses beside a drain, `embed swap` or `embed reembed`.
+- A run without `--dry-run` holds `drain.lock`, so `enrich` refuses beside a drain, another `enrich`, `embed swap` or `embed reembed` on the same data directory. On Postgres it also refuses while another host rebuilds the same store.
 
 ---
 
@@ -757,7 +757,7 @@ memman config set-pg-dsn --store work    # prompt for a DSN, write MEMMAN_POSTGR
 
 ### Backend selection
 
-A store's backend is `MEMMAN_BACKEND_<store>`, then `MEMMAN_DEFAULT_BACKEND`, then `sqlite`. The first drain that writes to a store records `MEMMAN_BACKEND_<store>` from the default, together with `MEMMAN_POSTGRES_DSN_<store>` from `MEMMAN_DEFAULT_POSTGRES_DSN` when the default is `postgres`. A later change to `MEMMAN_DEFAULT_BACKEND` therefore moves no store a drain has written to. `memman migrate` moves a store and its data. `store branch` writes `MEMMAN_BACKEND_<branch>=sqlite` itself, whatever the default, because a branch is always SQLite.
+A store's backend is `MEMMAN_BACKEND_<store>`, then `MEMMAN_DEFAULT_BACKEND`, then `sqlite`. Creating a store records `MEMMAN_BACKEND_<store>` from the default, together with `MEMMAN_POSTGRES_DSN_<store>` from `MEMMAN_DEFAULT_POSTGRES_DSN` when the default is `postgres`. The first drain that writes to a store without the key records it the same way. A later change to `MEMMAN_DEFAULT_BACKEND` therefore moves no store that has the key. `memman migrate` moves a store and its data. A branch is always SQLite, whatever the default, and takes no env keys.
 
 A Postgres store lives in the schema `store_<name>`. Its DSN is `MEMMAN_POSTGRES_DSN_<store>`, then `MEMMAN_DEFAULT_POSTGRES_DSN`. The write queue is always SQLite, at `<data dir>/queue.db`.
 

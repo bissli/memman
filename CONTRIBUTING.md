@@ -6,7 +6,7 @@ memman is a single-user command-line memory store for Claude Code and Codex. A s
 
 ```bash
 make dev         # poetry install: editable, with dev dependencies
-make test        # unit and integration tests (pytest, skips tests/e2e)
+make test        # every test under tests/; the live end-to-end tests need a key
 make test-live   # the same tests against the real provider APIs
 make e2e         # end-to-end tests in tests/e2e
 make diagrams    # render each docs/diagrams/*.drawio to .drawio.png
@@ -27,14 +27,14 @@ The project uses Poetry. `poetry run <cmd>` runs a command inside the project en
 - `config.get` has no code default. It reads the env file only and returns `None` for a missing key. `config.require` raises `ConfigError`, whose message directs the user to run `memman install`.
 - Installation copies a missing key from the shell once. It reads the `MEMMAN_` name first, then, for `MEMMAN_API_KEY` on an OpenRouter endpoint, `OPENROUTER_API_KEY`. A value already in the file takes precedence.
 - Process variables (`MEMMAN_DATA_DIR`, `MEMMAN_STORE`, `MEMMAN_WORKER`, `MEMMAN_DEBUG`, `MEMMAN_SCHEDULER_KIND`, `MEMMAN_AUTHOR`) and the tuning variable `MEMMAN_EMBED_SWAP_BATCH_SIZE` come from `os.environ` and never reach the env file.
-- `memman doctor` runs `env_completeness`, which warns when the env file lacks an `INSTALLABLE_KEYS` entry, and `optional_extras`, which reports which `memman[...]` extras can be imported. `env_completeness` skips `MEMMAN_API_KEY` on a loopback endpoint, the three backup settings, and `MEMMAN_DEFAULT_POSTGRES_DSN` unless the default backend is `postgres`.
+- `memman doctor` runs `env_completeness`, which warns when the env file lacks an `INSTALLABLE_KEYS` entry, and `optional_extras`, which reports which `memman[...]` extras can be imported. `env_completeness` skips `MEMMAN_API_KEY` on a loopback endpoint, the three backup settings, `MEMMAN_RECALL_LIMIT`, and `MEMMAN_DEFAULT_POSTGRES_DSN` unless the default backend is `postgres`.
 
 ### Variable reference
 
 The `Type` column says where each variable comes from:
 
 - `installed` - an `INSTALLABLE_KEYS` entry. `memman install` sets it from a flag, a wizard answer, the shell, or `INSTALL_DEFAULTS`, and memman then reads it from the env file. `memman config set KEY VALUE` changes it.
-- `per store` - an env-file key named for one store. Installation sets it only for the `default` store, when the wizard or `--backend` picks the backend. `memman store remove` deletes it with the store.
+- `per store` - an env-file key named for one store. Installation sets the backend key of the `default` store when the wizard or `--backend` picks the backend, and of the active store when it creates that store. `memman store create` sets the key of the store it creates. `memman store remove` deletes a store's keys with the store.
 - `process` - the component that uses it reads it from `os.environ`, and nothing writes it to the env file.
 
 `memman uninstall` strips a secret, backups leave it out, and `memman config show` redacts it.
@@ -55,7 +55,7 @@ The `Type` column says where each variable comes from:
 | `MEMMAN_BACKUP_CRON`              | installed | none                             | Backup schedule, written by `memman backup schedule`.                                                                                                                                                            |
 | `MEMMAN_BACKUP_TARGET`            | installed | none                             | Backup directory, written by `memman backup schedule`.                                                                                                                                                           |
 | `MEMMAN_BACKUP_KEEP`              | installed | `7`                              | Bundles to keep, written by `memman backup schedule --keep`.                                                                                                                                                     |
-| `MEMMAN_BACKEND_<store>`          | per store | none                             | The store's backend. Written by installation for `default`, by the worker's first run, by `memman migrate`, or by `memman config set`.                                                                           |
+| `MEMMAN_BACKEND_<store>`          | per store | none                             | The store's backend. Written by installation, `memman store create`, the worker's first run on the store, `memman migrate`, or `memman config set`.                                                              |
 | `MEMMAN_POSTGRES_DSN_<store>`     | per store | none                             | The store's DSN. Redacted by `config show` and left out of backups. `memman uninstall` keeps it.                                                                                                                 |
 | `MEMMAN_RERANK_ENABLED_<store>`   | per store | none                             | Enables or disables reranking for one store. Overrides `MEMMAN_RERANK_ENABLED`.                                                                                                                                  |
 | `MEMMAN_DATA_DIR`                 | process   | `~/.memman`                      | Data directory containing the env file. `--data-dir` takes precedence.                                                                                                                                           |
@@ -123,4 +123,4 @@ There are no incremental migrations, rebuild scripts, or checks for columns miss
 
 - A change carries no deprecated code and no backward-compatibility shims. A rename removes the old reader in the same commit.
 - A new variable gets a constant in `src/memman/config.py`. Call sites import the constant and never repeat the name as a literal.
-- Most commands print JSON through `_json_out`, indented two spaces with sorted keys. `recall` prints one plain line per memory.
+- Most commands print JSON through `_json_out`, on one line with sorted keys. `--pretty` indents it by two spaces. `recall` prints one plain line per memory.

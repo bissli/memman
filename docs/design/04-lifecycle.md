@@ -20,7 +20,7 @@ No command undoes a forget or makes a replaced row current again. Replacing the 
 
 `forget` refuses a current memory whose predecessor has not been forgotten. The error directs the caller to `replace` so the correction history remains intact. Both commands require a started scheduler.
 
-The operation log has its own retention rules. Maintenance trims entries older than 180 days (`OPLOG_RETENTION_DAYS`) in stores where a drain completed work. A 5,000-entry cap (`MAX_OPLOG_ENTRIES`) applies when the enrichment pass that follows has work. Neither limit affects a stored memory ([drain maintenance](03-pipelines.md#maintenance-after-each-drain)).
+The operation log has its own retention rules. Maintenance trims entries older than 180 days (`OPLOG_RETENTION_DAYS`) in stores where a drain completed work. A 5,000-entry cap (`MAX_OPLOG_ENTRIES`) ends each store's maintenance pass, unless the time budget is spent. Neither limit affects a stored memory ([drain maintenance](03-pipelines.md#maintenance-after-each-drain)).
 
 ## 4.2 Memory inspection
 
@@ -56,7 +56,7 @@ If the shared endpoint lacks credentials, recall falls back to keyword and recen
 
 ### Embedding endpoint
 
-Every embedding call goes to `<MEMMAN_ENDPOINT>/embeddings` with `MEMMAN_API_KEY`. The shipped default model is `voyageai/voyage-4-lite`, which returns 1024-dimension vectors. A store binds its client by the fingerprint's model on the shared endpoint. A model other than the default requires an initial embedding probe to determine its dimension. [Provider setup](../USAGE.md#provider-setup) lists the endpoint settings.
+Every embedding call goes to `<MEMMAN_ENDPOINT>/embeddings` with `MEMMAN_API_KEY`. The shipped default model is `voyageai/voyage-4-lite`, which returns 1024-dimension vectors. A store binds its client by the fingerprint's model on the shared endpoint. One probe embedding determines a model's dimension, the default model included. A store's fingerprint records the dimension, so opening that store sends no probe. [Provider setup](../USAGE.md#provider-setup) lists the endpoint settings.
 
 ### Vector storage
 
