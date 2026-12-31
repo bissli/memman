@@ -73,16 +73,37 @@ def strip_json5(s: str) -> str:
 
 
 def read_json_file(path: str) -> dict:
-    """Read a JSON file into a dict; a missing file gives an empty dict.
+    """Read a JSON5 file into a dict.
+
+    Parameters
+    ----------
+    path : str
+        File to read.
+
+    Returns
+    -------
+    dict
+        The parsed object, or an empty dict for a missing or empty file.
+
+    Raises
+    ------
+    OSError
+        The file exists and cannot be read.
+    ValueError
+        The text is not valid UTF-8 or JSON5, or its top level is not an
+        object.
     """
     try:
-        data = Path(path).read_text()
-    except OSError:
+        contents = Path(path).read_text()
+    except FileNotFoundError:
         return {}
-    if not data:
+    if not contents:
         return {}
-    cleaned = strip_json5(data)
-    return json.loads(cleaned)
+    data = json.loads(strip_json5(contents))
+    if not isinstance(data, dict):
+        raise ValueError(
+            f'expected a JSON object, found {type(data).__name__}')
+    return data
 
 
 def write_json_file(path: str, data: dict) -> None:

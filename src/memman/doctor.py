@@ -466,9 +466,11 @@ def check_claude_hooks() -> dict[str, Any]:
         `name`, `status`, and a `detail` carrying the `missing`,
         `extra`, and `dangling` command lists. Status is `fail` when a
         registered command path no longer resolves (the shell exits
-        127 at every matching event), `warn` when a registration only
-        differs (`memman install` repairs it), else `pass`. A machine
-        with no memman-owned Claude assets or registrations passes.
+        127 at every matching event), or when `settings.json` cannot be
+        read, in which case `detail` carries `error` and no lists. It
+        is `warn` when a registration only differs (`memman install`
+        repairs it), else `pass`. A machine with readable settings, or
+        none, and no memman-owned Claude assets or registrations passes.
 
     Notes
     -----
@@ -486,7 +488,13 @@ def check_claude_hooks() -> dict[str, Any]:
         expected_data, str(config_dir / 'hooks' / 'memman'),
         remind=True, task_recall=True)
     expected = memman_hook_triples(expected_data)
-    live = memman_hook_triples(read_json_file(str(settings_path)))
+    try:
+        live = memman_hook_triples(read_json_file(str(settings_path)))
+    except (OSError, ValueError) as exc:
+        return {
+            'name': 'claude_hooks', 'status': 'fail',
+            'detail': {**detail, 'error': str(exc)},
+            }
     # An unrelated Claude installation is not missing memman hooks.
     # Derive expected script names from the installer, and retain drift
     # checks for partial installs even when settings.json is absent.

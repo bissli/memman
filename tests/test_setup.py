@@ -1210,6 +1210,66 @@ class TestInstallConsent:
             assert entry in allow
 
 
+@pytest.mark.parametrize('contents', [
+    b'{"model": "opus"}', b'[]', b'{"model": "opus",,}', b'{"a": "\xff"}'],
+    ids=['unreadable', 'list', 'syntax', 'encoding'])
+def test_install_leaves_unreadable_settings_untouched(
+        tmp_path, monkeypatch, contents):
+    """An install that cannot read settings.json stops before it writes.
+
+    Mutation: an unreadable file taken for an empty one, so the write
+        replaces the user's settings with memman's entries alone; or the
+        read placed after the skill and hook links.
+    Oracle: the file's bytes from before the install, and the absent
+        skill and hook directories. The read error is patched in, since
+        root reads a file of any mode.
+    """
+    config_dir = tmp_path / '.claude'
+    config_dir.mkdir()
+    settings = config_dir / 'settings.json'
+    settings.write_bytes(contents)
+    monkeypatch.setenv('HOME', str(tmp_path))
+    if contents == b'{"model": "opus"}':
+        real_read = pathlib.Path.read_text
+
+        def refuse(self, *args, **kwargs):
+            if self == settings:
+                raise PermissionError(13, 'Permission denied', str(self))
+            return real_read(self, *args, **kwargs)
+
+        monkeypatch.setattr(pathlib.Path, 'read_text', refuse)
+
+    with pytest.raises(click.ClickException, match='settings.json'):
+        claude_setup._install_claude_code(
+            {'config_dir': str(config_dir)},
+            data_dir=str(tmp_path / 'memman'), no_wizard=True)
+
+    assert settings.read_bytes() == contents
+    assert os.listdir(config_dir) == ['settings.json']
+
+
+def test_install_names_settings_when_the_write_fails(tmp_path, monkeypatch):
+    """A failed settings write is one error line that names the file.
+
+    Mutation: catching the read error alone, so a full disk or a
+        read-only file ends the install in a traceback.
+    Oracle: a write patched to raise, and the path in the message.
+    """
+    config_dir = tmp_path / '.claude'
+    config_dir.mkdir()
+    monkeypatch.setenv('HOME', str(tmp_path))
+
+    def refuse(path, data):
+        raise OSError(28, 'No space left on device')
+
+    monkeypatch.setattr(claude_setup, 'write_json_file', refuse)
+    with pytest.raises(
+            click.ClickException, match=r'settings\.json.*No space left'):
+        claude_setup._install_claude_code(
+            {'config_dir': str(config_dir)},
+            data_dir=str(tmp_path / 'memman'), no_wizard=True)
+
+
 def test_shipped_package_names_no_claw_host():
     """Verify no shipped file contains an openclaw or nanoclaw reference.
 

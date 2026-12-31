@@ -1011,6 +1011,36 @@ class TestClaudeHooksCheck:
         monkeypatch.setattr(Path, 'home', lambda: tmp_path)
         assert check_claude_hooks()['status'] == 'pass'
 
+    @pytest.mark.parametrize('contents', [
+        b'{"model": "opus",,}', b'[]', b'{"a": "\xff"}', None],
+        ids=['syntax', 'list', 'encoding', 'directory'])
+    def test_unreadable_settings_fail_one_check(
+            self, tmp_path, monkeypatch, tmp_backend, contents):
+        """Verify a broken settings.json fails its check and keeps the rest.
+
+        Mutation: the parse error or the read error left to escape,
+            which ends doctor with a traceback and no report.
+        Oracle: the check names of a run with no settings.json, and the
+            error text in the failed check.
+        """
+        monkeypatch.setattr(Path, 'home', lambda: tmp_path)
+        data_dir = str(tmp_path / 'memman')
+        expected = [
+            c['name'] for c in run_all_checks(tmp_backend, data_dir)['checks']]
+        settings = tmp_path / '.claude' / 'settings.json'
+        settings.parent.mkdir()
+        if contents is None:
+            settings.mkdir()
+        else:
+            settings.write_bytes(contents)
+
+        checks = run_all_checks(tmp_backend, data_dir)['checks']
+
+        assert [c['name'] for c in checks] == expected
+        hooks = next(c for c in checks if c['name'] == 'claude_hooks')
+        assert hooks['status'] == 'fail'
+        assert hooks['detail']['error']
+
     def test_dangling_command_fails(self, tmp_path, monkeypatch):
         """Verify a registration whose script is gone reports fail.
 

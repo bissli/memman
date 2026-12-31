@@ -1,7 +1,6 @@
 """Agent integration orchestration and Claude Code setup.
 """
 
-import json
 import os
 import shutil
 import sys
@@ -31,8 +30,8 @@ from memman.setup.scheduler import uninstall_backup
 from memman.setup.settings import _contains_memman, add_claude_hooks_selective
 from memman.setup.settings import add_memman_permission, read_json_file
 from memman.setup.settings import remove_claude_hooks, remove_if_empty
-from memman.setup.settings import remove_memman_permission, strip_json5
-from memman.setup.settings import write_json_file, write_or_remove_json_file
+from memman.setup.settings import remove_memman_permission, write_json_file
+from memman.setup.settings import write_or_remove_json_file
 from memman.store.db import read_active
 from memman.store.errors import BackendError
 from memman.store.factory import open_backend, store_exists
@@ -134,7 +133,7 @@ def claude_uninstall(config_dir: str) -> list[Exception]:
 
     settings_path = os.path.join(config_dir, 'settings.json')
     try:
-        data = _read_claude_settings(Path(settings_path))
+        data = read_json_file(settings_path)
         remove_claude_hooks(data)
         remove_memman_permission(data)
         write_or_remove_json_file(settings_path, data)
@@ -164,15 +163,6 @@ def _remove_claude_assets(path: str, label: str,
     status_ok(label, path + ' removed')
 
 
-def _read_claude_settings(path: Path) -> dict:
-    """A missing file is empty; unreadable settings must remain untouched."""
-    try:
-        contents = path.read_text()
-    except FileNotFoundError:
-        return {}
-    return json.loads(strip_json5(contents)) if contents else {}
-
-
 def _claude_integration_installed(config_dir: str) -> bool:
     """Recognize owned assets or hook registrations before shared teardown."""
     base = Path(config_dir)
@@ -183,9 +173,7 @@ def _claude_integration_installed(config_dir: str) -> bool:
     if any(starmap(is_asset_link, assets)):
         return True
     try:
-        data = _read_claude_settings(base / 'settings.json')
-        if not isinstance(data, dict):
-            return True
+        data = read_json_file(str(base / 'settings.json'))
         # Dependency checks include legacy/custom events beyond the events
         # this installer manages (for example, a Stop hook calling memman).
         return _contains_memman(data.get('hooks', {}))
@@ -225,10 +213,24 @@ def _init_default_store(data_dir: str) -> None:
 def _install_claude_code(env: dict, data_dir: str,
                          no_wizard: bool = False) -> None:
     """Install memman into Claude Code (~/.claude/).
+
+    Raises
+    ------
+    click.ClickException
+        settings.json cannot be read, and nothing is installed; or it
+        cannot be written, after the skill and hook links are in place.
     """
     config_dir = env['config_dir']
 
     print(f'\nSetting up Claude Code ({config_dir})...')
+
+    settings_path = os.path.join(config_dir, 'settings.json')
+    try:
+        data = read_json_file(settings_path)
+    except (OSError, ValueError) as exc:
+        raise click.ClickException(
+            f'cannot read {settings_path}: {exc}; fix it or move it'
+            ' aside, then re-run memman install') from exc
 
     logs_dir = Path.home() / '.memman' / 'logs'
     # Notes:
@@ -255,9 +257,7 @@ def _install_claude_code(env: dict, data_dir: str,
         path = claude_write_hook(config_dir, filename)
         status_ok(f'Hook: {label}', path)
 
-    settings_path = os.path.join(config_dir, 'settings.json')
     hooks_dir = os.path.join(config_dir, 'hooks', 'memman')
-    data = read_json_file(settings_path)
     add_claude_hooks_selective(
         data, hooks_dir,
         remind=True, task_recall=True)
@@ -281,7 +281,11 @@ def _install_claude_code(env: dict, data_dir: str,
         add_memman_permission(data, permissions)
         permission_msg = f'{len(permissions)} memman verbs added'
 
-    write_json_file(settings_path, data)
+    try:
+        write_json_file(settings_path, data)
+    except (OSError, ValueError) as exc:
+        raise click.ClickException(
+            f'cannot write {settings_path}: {exc}') from exc
     status_updated('Settings', settings_path)
     status_ok('Permissions', permission_msg)
 
