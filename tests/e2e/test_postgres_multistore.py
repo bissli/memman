@@ -34,9 +34,8 @@ pytestmark = [
 def test_fresh_init_creates_schema_with_all_tables(pg_dsn, request):
     """Verify opening a new store creates exactly the per-store tables.
 
-    Mutation: a baseline table (`insights`, `meta`, `oplog`,
-        `worker_runs`) missing from the DDL, or one created outside
-        the store schema.
+    Mutation: a baseline table (`insights`, `meta`, `oplog`) missing
+        from the DDL, or one created outside the store schema.
     Oracle: the sorted `pg_tables` names in the store schema.
     """
     store = _safe(request.node.name)
@@ -51,8 +50,7 @@ def test_fresh_init_creates_schema_with_all_tables(pg_dsn, request):
                     ' where schemaname = %s order by tablename',
                     (schema,))
                 tables = [r[0] for r in cur.fetchall()]
-        assert tables == [
-            'insights', 'meta', 'oplog', 'worker_runs']
+        assert tables == ['insights', 'meta', 'oplog']
     finally:
         backend.close()
         drop_postgres_store(store, pg_dsn)

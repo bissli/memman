@@ -30,7 +30,7 @@ from memman.store.backend import Backend, MetaStore, NodeStore, Oplog
 from memman.store.backend import RecallSession
 from memman.store.errors import BackendError
 from memman.store.model import EnrichmentCoverage, Id, Insight, NodeStats
-from memman.store.model import OpLogEntry, OpLogStats, WorkerRun
+from memman.store.model import OpLogEntry, OpLogStats
 
 BRANCH_PARENT = 'branch_parent'
 BRANCH_MERGING = 'branch_merging'
@@ -497,15 +497,3 @@ class OverlayBackend(Backend):
             exc: BaseException | None,
             tb: TracebackType | None) -> None:
         self.close()
-
-    def start_run(self) -> int | None:
-        return self.branch.start_run()
-
-    def beat_run(self, run_id: int | None) -> None:
-        self.branch.beat_run(run_id)
-
-    def finish_run(self, run_id: int | None) -> None:
-        self.branch.finish_run(run_id)
-
-    def recent_runs(self, *, limit: int) -> list[WorkerRun]:
-        return self.branch.recent_runs(limit=limit)

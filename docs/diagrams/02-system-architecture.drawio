@@ -88,7 +88,7 @@
         <mxCell id="a_backup" value="&lt;b&gt;backup/&lt;/b&gt;&lt;br&gt;Backs up every store to an external directory, on demand or on a schedule, and restores it" style="rounded=0;whiteSpace=wrap;html=1;fontSize=11;fillColor=#FFF5EB;strokeColor=#d6b656;" vertex="1" parent="1">
           <mxGeometry x="490" y="928" width="295" height="84" as="geometry" />
         </mxCell>
-        <mxCell id="a_tables" value="&lt;b&gt;Tables&lt;/b&gt;&lt;br&gt;Each store: insights, oplog, meta, plus insights_fts (SQLite) or worker_runs (Postgres). queue.db: queue, worker_runs.&lt;br&gt;insights: no cap, no automatic deletion" style="rounded=0;whiteSpace=wrap;html=1;fontSize=11;fillColor=#FFF5EB;strokeColor=#d6b656;dashed=1;" vertex="1" parent="1">
+        <mxCell id="a_tables" value="&lt;b&gt;Tables&lt;/b&gt;&lt;br&gt;Each store: insights, oplog, meta, plus insights_fts (SQLite). queue.db: queue, worker_runs.&lt;br&gt;insights: no cap, no automatic deletion" style="rounded=0;whiteSpace=wrap;html=1;fontSize=11;fillColor=#FFF5EB;strokeColor=#d6b656;dashed=1;" vertex="1" parent="1">
           <mxGeometry x="905" y="828" width="325" height="84" as="geometry" />
         </mxCell>
         <mxCell id="a_postgres" value="&lt;b&gt;store/postgres.py&lt;/b&gt;&lt;br&gt;Postgres with pgvector: one schema, store_&amp;lt;name&amp;gt;, per store" style="rounded=0;whiteSpace=wrap;html=1;fontSize=11;fillColor=#FFF5EB;strokeColor=#d6b656;" vertex="1" parent="1">

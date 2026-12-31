@@ -1,7 +1,7 @@
 """Shared dataclasses for backend implementations and pipeline code.
 
 The domain type (Insight) plus DTOs returned by Backend Protocol
-verbs (OpLogEntry, OpLogStats, NodeStats, WorkerRun). Includes the
+verbs (OpLogEntry, OpLogStats, NodeStats). Includes the
 timestamp helper used across the package.
 
 Protocol commitment: `Insight.created_at` and `Insight.updated_at`
@@ -270,17 +270,6 @@ class EnrichmentCoverage:
     missing_embedding: int = 0
     missing_summary: int = 0
     stranded: int = 0
-
-
-@dataclass
-class WorkerRun:
-    """One worker drain run record.
-    """
-
-    id: int
-    started_at: datetime
-    ended_at: datetime | None
-    last_heartbeat_at: datetime | None = None
 
 
 def format_timestamp(dt: datetime) -> str:

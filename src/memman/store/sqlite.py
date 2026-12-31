@@ -42,7 +42,7 @@ from memman.store.backend import RecallSession
 from memman.store.db import DB
 from memman.store.errors import StoreMissingError
 from memman.store.model import EnrichmentCoverage, Id, Insight, NodeStats
-from memman.store.model import OpLogEntry, OpLogStats, WorkerRun
+from memman.store.model import OpLogEntry, OpLogStats
 from memman.store.model import format_timestamp, meta_to_json, parse_timestamp
 
 logger = logging.getLogger('memman')
@@ -616,26 +616,6 @@ class SqliteBackend(Backend):
                     f" insights_fts(insights_fts) values('rebuild')"),
                 }
         return {'ok': True, 'detail': result}
-
-    def start_run(self) -> int | None:
-        """No-op: drain hangs are observable at the foreground prompt.
-        """
-        return None
-
-    def beat_run(self, run_id: int | None) -> None:
-        """No-op for SQLite mode.
-        """
-        return
-
-    def finish_run(self, run_id: int | None) -> None:
-        """No-op for SQLite mode.
-        """
-        return
-
-    def recent_runs(self, *, limit: int) -> list[WorkerRun]:
-        """No-op: SQLite drain has no per-store worker_runs table.
-        """
-        return []
 
     def close(self) -> None:
         self._db.close()

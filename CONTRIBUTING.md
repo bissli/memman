@@ -78,7 +78,7 @@ Each database has one baseline schema that defines its current structure:
 | Queue (`<data dir>/queue.db`)   | `_BASELINE_SCHEMA` in `src/memman/queue.py`            |
 | Postgres store (`store_<name>`) | `PG_BASELINE_SCHEMA` in `src/memman/store/postgres.py` |
 
-`create table if not exists` builds a fresh database from the baseline. The SQLite keyword index (the FTS5 table `insights_fts` and its triggers) is the one exception: `_migrate` in `store/db.py` creates and fills it in one transaction. The queue is always SQLite, whatever the store backend. Each Postgres store schema has its own `worker_runs` table.
+`create table if not exists` builds a fresh database from the baseline. The SQLite keyword index (the FTS5 table `insights_fts` and its triggers) is the one exception: `_migrate` in `store/db.py` creates and fills it in one transaction. The queue is always SQLite, whatever the store backend.
 
 There are no incremental migrations, rebuild scripts, or checks for columns missing from older schemas. To change a schema:
 

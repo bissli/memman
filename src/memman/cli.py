@@ -1538,8 +1538,6 @@ def _drain_queue(ctx: click.Context, limit: int, timeout: int,
                         f'enrich row {row.id} failed during store open')
                     continue
                 store_contexts[row.store] = store_ctx
-                if record_run:
-                    store_ctx.begin_drain_run()
 
             row_usage_snap = llm_usage.snapshot()
             try:
@@ -1549,7 +1547,6 @@ def _drain_queue(ctx: click.Context, limit: int, timeout: int,
                 mark_done(conn, row.id)
                 processed += 1
                 touched_stores.add(row.store)
-                store_ctx.beat_drain_run()
                 trace.event(
                     'queue_done',
                     row_id=row.id,
@@ -1671,31 +1668,6 @@ class _StoreContext:
                 ' to re-embed it.')
         self.ec = fingerprint.bound_embedder(self.backend)
         self._stored_fp = stored
-        self._run_id: int | None = None
-
-    def begin_drain_run(self) -> None:
-        """Open a per-store drain run row (no-op on SQLite).
-        """
-        if self._run_id is not None:
-            return
-        try:
-            self._run_id = self.backend.start_run()
-        except Exception:
-            logger.exception(
-                f'start_run failed for store {self.store_name!r};'
-                ' continuing without heartbeat')
-
-    def beat_drain_run(self) -> None:
-        """Advance the per-store drain heartbeat (no-op on SQLite).
-        """
-        if self._run_id is None:
-            return
-        try:
-            self.backend.beat_run(self._run_id)
-        except Exception:
-            logger.exception(
-                f'beat_run failed for store {self.store_name!r};'
-                ' continuing without heartbeat')
 
     def assert_fingerprint_unchanged(self) -> None:
         """Check the stored fingerprint against the one captured at init.
@@ -1721,13 +1693,6 @@ class _StoreContext:
     def close(self) -> None:
         """Close the active Backend's underlying connection.
         """
-        if self._run_id is not None:
-            try:
-                self.backend.finish_run(self._run_id)
-            except Exception:
-                logger.exception(
-                    f'finish_run failed for store {self.store_name!r}')
-            self._run_id = None
         try:
             self.backend.close()
         except Exception:

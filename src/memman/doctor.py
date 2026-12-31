@@ -10,7 +10,6 @@ import logging
 import os
 import stat
 import time
-from datetime import datetime, timezone
 from itertools import starmap
 from pathlib import Path
 from typing import Any
@@ -701,101 +700,6 @@ def check_scheduler_heartbeat(data_dir: str) -> dict[str, Any]:
         'name': 'scheduler_heartbeat', 'status': status, 'detail': detail}
 
 
-DRAIN_HEARTBEAT_STALE_SECONDS = 5 * 60
-
-
-def check_drain_heartbeat(data_dir: str) -> dict[str, Any]:
-    """Warn when an in-progress drain run has no heartbeat for 5 minutes.
-
-    Scans each Postgres-backed store's `worker_runs` rows with
-    `ended_at IS NULL` and a `last_heartbeat_at` older than
-    `DRAIN_HEARTBEAT_STALE_SECONDS`. SQLite stores are skipped: a hung
-    drain there shows at the foreground prompt. A store that cannot be
-    read fails the check.
-
-    Parameters
-    ----------
-    data_dir : str
-        Data directory whose stores are scanned.
-
-    Returns
-    -------
-    dict[str, Any]
-        `fail` when a store cannot be read, `warn` when a run is stale,
-        else `pass`. `detail` carries the stale runs and the threshold.
-    """
-    try:
-        stores = factory.list_stores(data_dir)
-    except Exception as exc:
-        return {
-            'name': 'drain_heartbeat',
-            'status': 'fail',
-            'detail': {'error': f'{type(exc).__name__}: {exc}'},
-            }
-
-    pg_stores = [
-        s for s in stores
-        if factory.resolve_store_backend(s, data_dir) == 'postgres']
-    if not pg_stores:
-        return {
-            'name': 'drain_heartbeat',
-            'status': 'pass',
-            'detail': {
-                'skipped_reason': 'no postgres-backed stores',
-                'stores_checked': stores,
-                },
-            }
-
-    now = datetime.now(timezone.utc)
-    stale: list[dict[str, Any]] = []
-    in_progress = 0
-    failures: list[dict[str, str]] = []
-    for store in pg_stores:
-        try:
-            with factory.open_backend(
-                    store, data_dir, read_only=True) as backend:
-                runs = backend.recent_runs(limit=50)
-        except Exception as exc:
-            failures.append({
-                'store': store,
-                'error': f'{type(exc).__name__}: {exc}',
-                })
-            continue
-        for r in runs:
-            if r.ended_at is not None:
-                continue
-            in_progress += 1
-            if r.last_heartbeat_at is None:
-                continue
-            age = (now - r.last_heartbeat_at).total_seconds()
-            if age > DRAIN_HEARTBEAT_STALE_SECONDS:
-                stale.append({
-                    'store': store,
-                    'run_id': r.id,
-                    'age_seconds': int(age),
-                    'last_heartbeat_at': r.last_heartbeat_at.isoformat(),
-                    })
-
-    detail: dict[str, Any] = {
-        'stores_checked': pg_stores,
-        'in_progress': in_progress,
-        'stale_runs': stale,
-        'threshold_seconds': DRAIN_HEARTBEAT_STALE_SECONDS,
-        }
-    if failures:
-        detail['failures'] = failures
-        status = 'fail'
-    elif stale:
-        status = 'warn'
-    else:
-        status = 'pass'
-    return {
-        'name': 'drain_heartbeat',
-        'status': status,
-        'detail': detail,
-        }
-
-
 def check_llm_probe() -> dict[str, Any]:
     """Probe the LLM endpoint with one minimal call.
 
@@ -1018,7 +922,6 @@ def run_all_checks(
         checks.extend((
             check_queue_backlog(data_dir),
             check_scheduler_heartbeat(data_dir),
-            check_drain_heartbeat(data_dir),
             check_env_completeness(),
             check_per_store_keys(data_dir),
             check_stale_post_migrate_source(data_dir),

@@ -2,7 +2,7 @@
 
 Single-file parallel to `store/sqlite.py`. Schema-per-store layout:
 each memman store maps to a Postgres schema named `store_<name>`,
-holding the per-store tables (insights, oplog, meta, worker_runs).
+holding the per-store tables (insights, oplog, meta).
 
 Vector storage:
 - `embedding vector(N)` (pgvector), `N` sized to the active embed
@@ -42,7 +42,7 @@ from memman.store.backend import RecallSession, _check_identifier
 from memman.store.errors import BackendError, ConfigError, StoreMissingError
 from memman.store.errors import SwapCutoverRefused
 from memman.store.model import EnrichmentCoverage, Id, Insight, NodeStats
-from memman.store.model import OpLogEntry, OpLogStats, WorkerRun
+from memman.store.model import OpLogEntry, OpLogStats
 from memman.store.model import format_timestamp, meta_to_json, parse_timestamp
 from memman.store.node import unterminated_chains
 from memman.store.oplog import MAX_OPLOG_ENTRIES, OPLOG_RETENTION_DAYS
@@ -142,13 +142,6 @@ create table if not exists {schema}.oplog (
 create table if not exists {schema}.meta (
     key   text primary key,
     value text not null
-);
-
-create table if not exists {schema}.worker_runs (
-    id            bigserial primary key,
-    started_at    timestamptz not null default now(),
-    ended_at      timestamptz,
-    last_heartbeat_at timestamptz
 );
 
 create index if not exists idx_insights_created_{schema}
@@ -1238,62 +1231,6 @@ class PostgresBackend(Backend):
                 f'select 1 from {self._schema}.insights limit 1')
             cur.fetchone()
         return {'ok': True, 'detail': 'schema reachable'}
-
-    def start_run(self) -> int | None:
-        """Insert a per-store `worker_runs` row, return its id.
-        """
-        sql = (
-            f'insert into {self._schema}.worker_runs'
-            f' (last_heartbeat_at) values (now()) returning id')
-        with self._conn.cursor() as cur:
-            cur.execute(sql)
-            row = cur.fetchone()
-            self._conn.commit()
-        return int(row[0]) if row else None
-
-    def beat_run(self, run_id: int | None) -> None:
-        """Advance `last_heartbeat_at = now()` on the per-store run row.
-        """
-        if run_id is None:
-            return
-        sql = (
-            f'update {self._schema}.worker_runs'
-            f' set last_heartbeat_at = now() where id = %s')
-        with self._conn.cursor() as cur:
-            cur.execute(sql, (run_id,))
-            self._conn.commit()
-
-    def finish_run(self, run_id: int | None) -> None:
-        """Stamp `ended_at = now()` on the per-store run row.
-        """
-        if run_id is None:
-            return
-        sql = (
-            f'update {self._schema}.worker_runs'
-            f' set ended_at = now() where id = %s')
-        with self._conn.cursor() as cur:
-            cur.execute(sql, (run_id,))
-            self._conn.commit()
-
-    def recent_runs(self, *, limit: int) -> list[WorkerRun]:
-        """Return the per-store recent `worker_runs` rows (newest first).
-        """
-        sql = (
-            f'select id, started_at, ended_at,'
-            f' last_heartbeat_at'
-            f' from {self._schema}.worker_runs'
-            f' order by id desc limit %s')
-        with self._conn.cursor() as cur:
-            cur.execute(sql, (limit,))
-            rows = cur.fetchall()
-        return [
-            WorkerRun(
-                id=int(r[0]),
-                started_at=r[1],
-                ended_at=r[2],
-                last_heartbeat_at=r[3])
-            for r in rows
-            ]
 
     def close(self) -> None:
         import psycopg as _psycopg

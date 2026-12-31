@@ -4,22 +4,14 @@
 import json
 import os
 import struct
-from contextlib import contextmanager
-from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 import pytest
 
-try:
-    import psycopg
-except ImportError:
-    psycopg = None
-
 from click.testing import CliRunner
 from memman import config
-from memman import doctor as doctor_mod
 from memman.cli import cli
-from memman.doctor import check_claude_hooks, check_drain_heartbeat
+from memman.doctor import check_claude_hooks
 from memman.doctor import check_embedding_consistency
 from memman.doctor import check_enrichment_coverage, check_env_completeness
 from memman.doctor import check_env_permissions, check_integrity
@@ -29,7 +21,6 @@ from memman.exceptions import ConfigError
 from memman.queue import finish_worker_run, open_queue_db, start_worker_run
 from memman.setup import scheduler as sch
 from memman.store.db import DB
-from memman.store.model import WorkerRun
 from memman.store.node import insert_insight, update_embedding
 from memman.store.node import update_enrichment
 from tests.conftest import make_insight
@@ -752,181 +743,6 @@ class TestHardening:
             c for c in payload['checks'] if c['name'] == 'embed_probe')
         assert llm_check['status'] == 'pass'
         assert embed_check['status'] == 'pass'
-
-
-class TestDrainHeartbeat:
-    """check_drain_heartbeat: per-store drain-heartbeat consumer.
-    """
-
-    pytestmark = pytest.mark.postgres
-
-    def test_skips_when_no_postgres_stores(self, tmp_path):
-        """Verify the check passes with a skipped reason when no store is postgres.
-
-        Mutation: failing or opening a backend when no postgres store exists.
-        Oracle: an empty data dir.
-        """
-        result = check_drain_heartbeat(str(tmp_path))
-        assert result['name'] == 'drain_heartbeat'
-        assert result['status'] == 'pass'
-        assert 'skipped_reason' in result['detail']
-
-    def test_passes_when_no_in_progress_runs(self, env_file, pg_dsn):
-        """Verify a postgres store with no in-progress run passes.
-
-        Mutation: counting a finished run as in progress.
-        Oracle: every open run closed by a direct SQL update.
-        """
-
-        from memman.store.postgres import _store_schema, drop_postgres_store
-        from memman.store.postgres import open_postgres_backend
-
-        store = 'hb_doctor_setup'
-        env_file(f'MEMMAN_BACKEND_{store}', 'postgres')
-        env_file(f'MEMMAN_POSTGRES_DSN_{store}', pg_dsn)
-        drop_postgres_store(store, pg_dsn)
-        backend = open_postgres_backend(store, pg_dsn, create=True)
-        backend.close()
-
-        try:
-            data_dir = os.environ['MEMMAN_DATA_DIR']
-            schema = _store_schema(store)
-            with psycopg.connect(pg_dsn, autocommit=True) as conn:
-                with conn.cursor() as cur:
-                    cur.execute(
-                        f'update {schema}.worker_runs set ended_at = now()'
-                        f' where ended_at is null')
-
-            result = check_drain_heartbeat(data_dir)
-            assert result['status'] == 'pass'
-            assert result['detail']['in_progress'] == 0
-            assert result['detail']['stale_runs'] == []
-            assert store in result['detail']['stores_checked']
-        finally:
-            drop_postgres_store(store, pg_dsn)
-
-    def test_warns_no_drain_heartbeat_in_5m(self, env_file, pg_dsn):
-        """Verify an in-progress run silent for 10 minutes warns.
-
-        Mutation: a threshold above 10 minutes, or a missing store name on
-            the stale-run entry.
-        Oracle: a row inserted with heartbeat and start 10 minutes old.
-        """
-
-        from memman.store.postgres import _store_schema, drop_postgres_store
-        from memman.store.postgres import open_postgres_backend
-
-        store = 'hb_doctor_stale'
-        env_file(f'MEMMAN_BACKEND_{store}', 'postgres')
-        env_file(f'MEMMAN_POSTGRES_DSN_{store}', pg_dsn)
-        drop_postgres_store(store, pg_dsn)
-        backend = open_postgres_backend(store, pg_dsn, create=True)
-        backend.close()
-
-        try:
-            data_dir = os.environ['MEMMAN_DATA_DIR']
-            schema = _store_schema(store)
-            stale = datetime.now(timezone.utc) - timedelta(minutes=10)
-            with psycopg.connect(pg_dsn, autocommit=True) as conn:
-                with conn.cursor() as cur:
-                    cur.execute(
-                        f'insert into {schema}.worker_runs'
-                        f' (started_at, ended_at, last_heartbeat_at)'
-                        f' values (%s, null, %s) returning id',
-                        (stale, stale))
-                    stale_id = cur.fetchone()[0]
-
-            result = check_drain_heartbeat(data_dir)
-            assert result['status'] == 'warn'
-            stale_runs = result['detail']['stale_runs']
-            assert any(s['run_id'] == stale_id for s in stale_runs)
-            match = next(
-                s for s in stale_runs if s['run_id'] == stale_id)
-            assert match['age_seconds'] >= 5 * 60
-            assert match['store'] == store
-        finally:
-            drop_postgres_store(store, pg_dsn)
-
-    def test_no_warn_for_fresh_heartbeat(self, env_file, pg_dsn):
-        """Verify an in-progress run with a 30-second heartbeat passes.
-
-        Mutation: warning on any in-progress run whatever its heartbeat age.
-        Oracle: a row inserted with heartbeat and start 30 seconds old.
-        """
-
-        from memman.store.postgres import _store_schema, drop_postgres_store
-        from memman.store.postgres import open_postgres_backend
-
-        store = 'hb_doctor_fresh'
-        env_file(f'MEMMAN_BACKEND_{store}', 'postgres')
-        env_file(f'MEMMAN_POSTGRES_DSN_{store}', pg_dsn)
-        drop_postgres_store(store, pg_dsn)
-        backend = open_postgres_backend(store, pg_dsn, create=True)
-        backend.close()
-
-        try:
-            data_dir = os.environ['MEMMAN_DATA_DIR']
-            schema = _store_schema(store)
-            fresh = datetime.now(timezone.utc) - timedelta(seconds=30)
-            with psycopg.connect(pg_dsn, autocommit=True) as conn:
-                with conn.cursor() as cur:
-                    cur.execute(
-                        f'insert into {schema}.worker_runs'
-                        f' (started_at, ended_at, last_heartbeat_at)'
-                        f' values (%s, null, %s) returning id',
-                        (fresh, fresh))
-
-            result = check_drain_heartbeat(data_dir)
-            assert result['status'] == 'pass'
-            assert result['detail']['stale_runs'] == []
-            assert result['detail']['in_progress'] >= 1
-        finally:
-            drop_postgres_store(store, pg_dsn)
-
-
-class TestDrainHeartbeatSeverity:
-    """check_drain_heartbeat severity ladder when failures and stale combine.
-    """
-
-    def test_failures_outrank_stale(self, tmp_path, monkeypatch):
-        """Verify a store failure plus a stale run reports fail.
-
-        Mutation: letting warn from a stale run override fail from an
-            unreachable store, or dropping either list from the detail.
-        Oracle: a stub backend set with one store that raises and one with a
-            stale run.
-        """
-
-        @contextmanager
-        def _fake_open_backend(store: str, data_dir: str, *, read_only: bool = False):
-            if store == 'broken':
-                raise RuntimeError('connection refused')
-            yield _StaleRunsBackend()
-
-        class _StaleRunsBackend:
-
-            def recent_runs(self, *, limit: int) -> list[WorkerRun]:
-
-                stale = datetime.now(timezone.utc) - timedelta(minutes=10)
-                return [WorkerRun(
-                    id=42, started_at=stale, ended_at=None,
-                    last_heartbeat_at=stale)]
-
-        monkeypatch.setattr(
-            'memman.store.factory.list_stores',
-            lambda data_dir: ['broken', 'has_stale'])
-        monkeypatch.setattr(
-            'memman.store.factory.resolve_store_backend',
-            lambda store, data_dir: 'postgres')
-        monkeypatch.setattr(
-            'memman.store.factory.open_backend', _fake_open_backend)
-
-        result = doctor_mod.check_drain_heartbeat(str(tmp_path))
-        assert result['status'] == 'fail'
-        assert len(result['detail']['failures']) == 1
-        assert result['detail']['failures'][0]['store'] == 'broken'
-        assert len(result['detail']['stale_runs']) == 1
-        assert result['detail']['stale_runs'][0]['store'] == 'has_stale'
 
 
 class TestDoctorBackendDispatch:

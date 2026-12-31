@@ -515,7 +515,7 @@ memman log calls [--since 7d]            # agent-verb calls per date and verb
 | Group              | Checks                                                                                                                                      |
 | ------------------ | ------------------------------------------------------------------------------------------------------------------------------------------- |
 | Store              | `integrity`, `enrichment_coverage`, `replacement_integrity`, `embedding_consistency`, `embed_fingerprint`, `no_stale_swap_meta`, `branches` |
-| Queue and schedule | `queue_backlog`, `scheduler_heartbeat`, `drain_heartbeat`, `scheduler_state`                                                                |
+| Queue and schedule | `queue_backlog`, `scheduler_heartbeat`, `scheduler_state`                                                                                   |
 | Configuration      | `env_completeness`, `per_store_keys`, `env_permissions`, `stale_post_migrate_source`, `claude_hooks`, `codex_skill`, `optional_extras`      |
 | Providers          | `llm_probe`, `embed_probe`                                                                                                                  |
 
