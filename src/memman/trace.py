@@ -43,6 +43,9 @@ REDACT_VALUE = '***REDACTED***'
 
 _DSN_PASSWORD_RE = re.compile(
     r'(?P<scheme>[a-z][a-z0-9+.-]*://[^:@/\s]*):[^/\s]+@', re.IGNORECASE)
+_DSN_SLASH_PASSWORD_RE = re.compile(
+    r'(?P<scheme>[a-z][a-z0-9+.-]*://[^:@/\s]*):(?:(?!\?\w+=)\S)+@',
+    re.IGNORECASE)
 _DSN_QUERY_PASSWORD_RE = re.compile(
     r'(?P<key>[?&](?:ssl)?password=)[^&#\s]*', re.IGNORECASE)
 _DSN_KEYWORD_PASSWORD_RE = re.compile(
@@ -54,16 +57,28 @@ _DSN_KEYWORD_PASSWORD_RE = re.compile(
 def redact_dsn(value: str) -> str:
     """Mask the password in a URI or libpq key=value DSN.
 
-    Masks the userinfo password of `scheme://user:pass@host`, a
-    `password=` or `sslpassword=` URI query parameter, and the value of
-    a `password` or `sslpassword` keyword, quoted or bare. A quote left
-    open masks to the end of the string. A passwordless DSN, or a
-    string that does not match, returns unchanged. Call at any log site
-    that may carry a postgres connection string.
+    Parameters
+    ----------
+    value : str
+        Any text. Three forms are masked: the userinfo password of
+        `scheme://user:pass@host`; a `password=` or `sslpassword=` URI
+        query parameter; and the value of a `password` or `sslpassword`
+        keyword, quoted or bare. The userinfo password may hold an
+        unencoded `/`, `?` or `@`, but one that holds both a `/` and
+        text like `?name=` reads as a query and stays unmasked. A quote
+        left open masks to the end of the string.
+
+    Returns
+    -------
+    str
+        `value` with `***` for each password. A passwordless DSN, or
+        text of another form, is unchanged. An `@` in the path of a
+        URI that names a port or a password masks up to that `@`.
     """
     masked = _DSN_PASSWORD_RE.sub(r'\g<scheme>:***@', value)
     masked = _DSN_QUERY_PASSWORD_RE.sub(r'\g<key>***', masked)
-    return _DSN_KEYWORD_PASSWORD_RE.sub(r'\g<key>***', masked)
+    masked = _DSN_KEYWORD_PASSWORD_RE.sub(r'\g<key>***', masked)
+    return _DSN_SLASH_PASSWORD_RE.sub(r'\g<scheme>:***@', masked)
 
 
 def is_enabled() -> bool:

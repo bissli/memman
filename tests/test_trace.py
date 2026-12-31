@@ -389,6 +389,27 @@ class TestRedaction:
         assert trace.redact_dsn(
             'postgres://u:p%40ss@h/db') == 'postgres://u:***@h/db'
 
+    @pytest.mark.parametrize(('dsn', 'expected'), [
+        ('postgres://u:pa/ss@h/db', 'postgres://u:***@h/db'),
+        ('postgres://u:p@s/s@h/db?x=y@z', 'postgres://u:***@h/db?x=y@z'),
+        ('postgres://u:p/s?s@h/db', 'postgres://u:***@h/db'),
+        ('postgres://u:p?k=v@h/db', 'postgres://u:***@h/db'),
+        ('postgres://h:5432/db?x=y@z', 'postgres://h:5432/db?x=y@z'),
+        ('postgres://h:5432/db&password=a@b',
+         'postgres://h:5432/db&password=***'),
+        ])
+    def test_masks_password_with_unencoded_slash(self, dsn, expected):
+        """Verify redact_dsn() masks a password that holds a literal '/'.
+
+        Mutation: a password class that stops at '/', so the whole DSN
+            prints unmasked; one that stops at '?' as well; one that
+            runs into the query and masks a DSN with no password; or one
+            applied before the query mask, so the tail of a query
+            password prints.
+        Oracle: hand-written expected DSNs.
+        """
+        assert trace.redact_dsn(dsn) == expected
+
 
 @pytest.mark.no_mock_llm
 def test_llm_complete_emits_request_and_response(

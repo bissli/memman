@@ -385,8 +385,6 @@ def _reject_flag_file_conflicts(
         if existing and existing != flag_value:
             env_path = config.env_file_path(data_dir)
             if key == config.DEFAULT_PG_DSN:
-                # redact_dsn misses a URI password with an unencoded
-                # slash, so the message carries neither DSN.
                 raise click.ClickException(
                     f'the DSN stored as {key} in {env_path} differs from'
                     f' the flag value; refusing to silently override it.\n'
