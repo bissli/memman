@@ -188,9 +188,6 @@ class SqliteNodeStore(NodeStore):
         _node.update_embedding(
             self._db, id, serialize_vector(vec), model)
 
-    def embedding_stats(self) -> tuple[int, int]:
-        return _node.embedding_stats(self._db)
-
     def enrichment_coverage(self) -> EnrichmentCoverage:
         sql = """
 select count(*),

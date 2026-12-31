@@ -275,11 +275,6 @@ class NodeStore(Protocol):
         """
         ...
 
-    def embedding_stats(self) -> tuple[int, int]:
-        """Return (total_active, embedded_count).
-        """
-        ...
-
     def enrichment_coverage(self) -> EnrichmentCoverage:
         """Per-field NULL counts on the enrichment columns.
 

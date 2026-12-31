@@ -314,11 +314,7 @@ limit 1
     return (row[0], row[1]) if row else None
 
 
-def claim(
-        conn: sqlite3.Connection,
-        worker_pid: int,
-        stores: list[str] | None = None,
-        ) -> QueueRow | None:
+def claim(conn: sqlite3.Connection, worker_pid: int) -> QueueRow | None:
     """Atomically claim the oldest pending (or stale-claimed) row.
 
     Parameters
@@ -327,9 +323,6 @@ def claim(
         Open queue.db connection.
     worker_pid : int
         Process id stamped on the claim.
-    stores : list[str] or None, default None
-        Claim only rows for these stores; None or empty claims from
-        every store.
 
     Returns
     -------
@@ -348,14 +341,7 @@ def claim(
       worker that dies mid-row strands nothing.
     """
     now = int(time.time())
-    store_filter = ''
-    store_params: list = []
-    if stores:
-        placeholders = ','.join('?' * len(stores))
-        store_filter = f' and store in ({placeholders})'
-        store_params = list(stores)
-
-    sql = f"""
+    sql = """
 update queue
 set claimed_at = ?,
     worker_pid = ?,
@@ -364,7 +350,6 @@ where id = (
     select id from queue candidate
     where status = 'pending'
       and (claimed_at is null or claimed_at <= ? - ?)
-      {store_filter}
       and not exists (
         select 1 from queue earlier
         where earlier.status = 'pending'
@@ -380,7 +365,7 @@ where id = (
 returning id, store, content, replaced_id,
           attempts, queue_uuid, author, meta
 """
-    params = [now, worker_pid, now, STALE_CLAIM_SECONDS, *store_params]
+    params = [now, worker_pid, now, STALE_CLAIM_SECONDS]
     row = conn.execute(sql, params).fetchone()
     if row is None:
         return None

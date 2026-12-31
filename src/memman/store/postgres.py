@@ -689,18 +689,6 @@ where id = %s
         with self._conn.cursor() as cur:
             cur.execute(sql, (vec, model, id))
 
-    def embedding_stats(self) -> tuple[int, int]:
-        sql = self._q("""
-select count(*),
-       count(*) filter (where embedding is not null)
-from {s}.insights
-where deleted_at is null and replaced_by is null
-""")
-        with self._conn.cursor() as cur:
-            cur.execute(sql)
-            row = cur.fetchone()
-        return (int(row[0]), int(row[1])) if row else (0, 0)
-
     def enrichment_coverage(self) -> EnrichmentCoverage:
         sql = self._q("""
 select count(*),
@@ -1098,7 +1086,6 @@ class PostgresBackend(Backend):
             with `ReadOnlySqlTransaction`.
         """
         self._dsn = dsn
-        self._store = store
         self._schema = _store_schema(store)
         self._conn = _open_connection(dsn, autocommit=True)
         with self._conn.cursor() as cur:

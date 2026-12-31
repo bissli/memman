@@ -69,8 +69,6 @@ postgres = ["psycopg", "psycopg-pool", "pgvector"]
 [tool.poetry.group.dev.dependencies]
 pytest = "^8.0"
 pytest-xdist = "^3.6"
-matplotlib = "^3.8"
-networkx = "^3.2"
 testcontainers = "^4.14.2"
 mypy = "^1.13"
 bump2version = "^1.0.1"

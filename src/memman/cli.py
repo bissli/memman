@@ -1206,23 +1206,13 @@ HEARTBEAT_MIN_INTERVAL_SECONDS = 60
               help='Max blobs processed per invocation')
 @click.option('--timeout', default=300, type=int,
               help='Max wall-clock seconds per invocation')
-@click.option('--stores', default='',
-              help='Comma-separated store names; default all')
-@click.option('--progress', is_flag=True, default=False,
-              help='Echo per-blob progress')
-@click.option('--trace', is_flag=True, default=False,
-              help='Write structured trace to ~/.memman/logs/debug.log')
 @click.pass_context
-def scheduler_drain(ctx: click.Context, limit: int,
-                    timeout: int, stores: str, progress: bool,
-                    trace: bool) -> None:
+def scheduler_drain(ctx: click.Context, limit: int, timeout: int) -> None:
     """Run the worker drain loop. Hidden: invoked by the systemd/launchd
     unit's ExecStart. Operators should use `scheduler trigger` to kick
     the unit, or `scheduler queue list` to inspect pending rows.
     """
-    if trace:
-        os.environ[config.DEBUG] = '1'
-    _drain_queue(ctx, limit, timeout, stores, progress)
+    _drain_queue(ctx, limit, timeout)
 
 
 def _maybe_fire_backup(
@@ -1366,8 +1356,7 @@ def scheduler_serve(ctx: click.Context, interval: int | None,
             """
             for _ in range(50):
                 drained = _drain_queue(
-                    ctx, limit=100, timeout=per_drain_timeout,
-                    stores_filter='', verbose=False)
+                    ctx, limit=100, timeout=per_drain_timeout)
                 if not drained or drained.get('claimed', 0) == 0:
                     return
 
@@ -1380,8 +1369,7 @@ def scheduler_serve(ctx: click.Context, interval: int | None,
                 logger.info('scheduler serve: state=STOPPED, exiting')
                 break
             result = _drain_queue(
-                ctx, limit=100, timeout=per_drain_timeout,
-                stores_filter='', verbose=False)
+                ctx, limit=100, timeout=per_drain_timeout)
             now = datetime.now()
             _maybe_fire_backup(
                 data_dir_val, now, settle=_settle_queue,
@@ -1410,8 +1398,8 @@ def scheduler_serve(ctx: click.Context, interval: int | None,
             pass
 
 
-def _drain_queue(ctx: click.Context, limit: int, timeout: int,
-                 stores_filter: str, verbose: bool) -> dict | None:
+def _drain_queue(
+        ctx: click.Context, limit: int, timeout: int) -> dict | None:
     """Claim and process queue rows until limit, timeout, or empty.
 
     Parameters
@@ -1422,10 +1410,6 @@ def _drain_queue(ctx: click.Context, limit: int, timeout: int,
         Maximum rows to claim in this drain.
     timeout : int
         Seconds to keep claiming before returning, whatever remains.
-    stores_filter : str
-        Comma-separated store names to drain; empty drains all.
-    verbose : bool
-        Echo a per-row line to stderr as each row completes.
 
     Returns
     -------
@@ -1440,7 +1424,6 @@ def _drain_queue(ctx: click.Context, limit: int, timeout: int,
     data_dir_val = ctx.obj['data_dir']
     worker_pid = os.getpid()
     deadline = time.monotonic() + timeout
-    store_list = [s.strip() for s in stores_filter.split(',') if s.strip()]
 
     trace.setup()
     trace.event(
@@ -1473,8 +1456,7 @@ def _drain_queue(ctx: click.Context, limit: int, timeout: int,
             data_dir=data_dir_val,
             queue_db_path=queue_db_path(data_dir_val),
             limit=limit,
-            timeout=timeout,
-            stores=store_list)
+            timeout=timeout)
 
         conn = stack.enter_context(queue_db(data_dir_val))
         processed = 0
@@ -1505,8 +1487,7 @@ def _drain_queue(ctx: click.Context, limit: int, timeout: int,
                 logger.info(f'enrich: timeout after {timeout}s')
                 trace.event('drain_timeout', timeout=timeout)
                 break
-            row = claim(conn, worker_pid=worker_pid,
-                        stores=store_list or None)
+            row = claim(conn, worker_pid=worker_pid)
             if row is None:
                 break
             claimed += 1
@@ -1554,10 +1535,6 @@ def _drain_queue(ctx: click.Context, limit: int, timeout: int,
                     elapsed_ms=row_elapsed_ms,
                     llm_usage=llm_usage.delta(
                         row_usage_snap, llm_usage.snapshot()))
-                if verbose:
-                    click.echo(
-                        f'[enrich] done id={row.id} store={row.store}',
-                        err=True)
             except Exception as exc:
                 mark_failed(conn, row.id, f'{type(exc).__name__}: {exc}')
                 failed += 1
@@ -1576,10 +1553,6 @@ def _drain_queue(ctx: click.Context, limit: int, timeout: int,
                         store=row.store,
                         model=store_ctx.ec.model,
                         reason=str(exc)[:500])
-                if verbose:
-                    click.echo(
-                        f'[enrich] fail id={row.id} store={row.store}'
-                        f' err={exc}', err=True)
                 logger.exception(f'enrich row {row.id} failed')
     except Exception as exc:
         run_error = f'{type(exc).__name__}: {exc}'

@@ -116,7 +116,6 @@ def test_replacement_reads_identically_to_a_soft_delete(twin_backends):
 
     assert replaced.nodes.count_active() == deleted.nodes.count_active()
     assert replaced.nodes.enrichment_coverage() == deleted.nodes.enrichment_coverage()
-    assert replaced.nodes.embedding_stats() == deleted.nodes.embedding_stats()
     assert (replaced.nodes.embedding_size_distribution()
             == deleted.nodes.embedding_size_distribution())
     assert (replaced.nodes.count_pending_enrich()

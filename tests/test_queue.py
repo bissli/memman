@@ -103,18 +103,6 @@ def test_stale_claim_reclaimable_after_timeout(queue_conn, monkeypatch):
     assert again is not None
 
 
-def test_store_filter(queue_conn):
-    """Verify claim honors the `stores` filter.
-
-    Mutation: claim ignoring `stores`, so it takes the older alpha row.
-    Oracle: The claimed row is beta, though alpha was queued first.
-    """
-    enqueue(queue_conn, 'alpha', 'a')
-    enqueue(queue_conn, 'beta', 'b')
-    r = claim(queue_conn, worker_pid=1, stores=['beta'])
-    assert r.store == 'beta'
-
-
 def test_claim_holds_a_replace_while_its_queued_target_backs_off(
         queue_conn):
     """A replace waits in the queue until the write it targets leaves it.

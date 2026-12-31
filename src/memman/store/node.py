@@ -502,20 +502,6 @@ where id = ?
     db._exec(sql, (blob, model, now, id))
 
 
-def embedding_stats(db: 'DB') -> tuple[int, int]:
-    """Return (total_active, embedded_count).
-    """
-    total = db._query(
-        'select count(*) from insights'
-        ' where deleted_at is null and replaced_by is null'
-        ).fetchone()[0]
-    embedded = db._query(
-        'select count(*) from insights'
-        ' where deleted_at is null and replaced_by is null and embedding is not null'
-        ).fetchone()[0]
-    return total, embedded
-
-
 def stamp_enrich_attempted(db: 'DB', insight_id: str, ts: str) -> None:
     """Set enrich_attempted_at timestamp for an insight.
     """

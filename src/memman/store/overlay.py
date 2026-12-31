@@ -248,9 +248,6 @@ class OverlayNodeStore(NodeStore):
         self._require_held(id)
         self._branch.update_embedding(id, vec, model)
 
-    def embedding_stats(self) -> tuple[int, int]:
-        return self._branch.embedding_stats()
-
     def enrichment_coverage(self) -> EnrichmentCoverage:
         return self._branch.enrichment_coverage()
 

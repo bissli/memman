@@ -226,7 +226,8 @@ def test_cutover_sees_a_row_another_session_has_yet_to_commit(
         commits after the check would have run.
     """
     _add_row(backend, 'row-1')
-    other = type(backend)(backend._dsn, backend._store)
+    other = type(backend)(
+        backend._dsn, backend._schema.removeprefix('store_'))
     inserted = threading.Event()
 
     def _insert_slowly() -> None:
