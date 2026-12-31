@@ -2428,6 +2428,28 @@ def test_remember_refuses_a_postgres_store_without_the_extra(
     assert queued_contents(data_dir) == []
 
 
+def test_recall_refuses_a_postgres_store_without_the_extra(
+        mm_runner, env_file, monkeypatch):
+    """Verify recall on a host without the extra names the missing extra.
+
+    Mutation: the ImportError from the backend open escaping as a
+    traceback.
+    Oracle: the postgres modules hidden from import.
+    """
+    env_file('MEMMAN_BACKEND_pgx', 'postgres')
+    env_file(
+        'MEMMAN_POSTGRES_DSN_pgx',
+        'host=127.0.0.1 port=1 dbname=x user=x password=x')
+    monkeypatch.setitem(sys.modules, 'psycopg', None)
+    monkeypatch.delitem(sys.modules, 'memman.store.postgres', raising=False)
+    monkeypatch.delattr('memman.store.postgres', raising=False)
+
+    result = invoke(mm_runner, ['recall', '--store', 'pgx', 'retry cap'])
+
+    assert isinstance(result.exception, SystemExit), result.exception
+    assert 'memman[postgres]' in result.output
+
+
 def test_existence_check_keeps_an_import_bug_visible(monkeypatch):
     """Verify only a missing extra package reads as a missing extra.
 

@@ -13,7 +13,8 @@ from __future__ import annotations
 
 import logging
 import os
-from collections.abc import Callable
+from collections.abc import Callable, Generator
+from contextlib import contextmanager
 from dataclasses import dataclass
 
 from memman import config
@@ -224,6 +225,35 @@ def all_descriptors() -> list[BackendDescriptor]:
     return list(BACKENDS.values())
 
 
+@contextmanager
+def _missing_extra_as_config_error(
+        store: str, desc: BackendDescriptor) -> Generator[None, None, None]:
+    """Raise ConfigError when the body fails to import the backend's extra.
+
+    Parameters
+    ----------
+    store : str
+        Store name, for the message.
+    desc : BackendDescriptor
+        Backend whose `extras_packages` count as the extra.
+
+    Raises
+    ------
+    ConfigError
+        The body failed to import one of those packages. Any other
+        ImportError passes through unchanged.
+    """
+    extras = {pkg.replace('-', '_') for pkg in desc.extras_packages}
+    try:
+        yield
+    except ImportError as exc:
+        if (exc.name or '').split('.')[0] not in extras:
+            raise
+        raise ConfigError(
+            f'store {store!r} uses the {desc.name} backend, which needs'
+            f' the memman[{desc.name}] extra: {exc}') from exc
+
+
 def open_backend(
         store: str, data_dir: str, *,
         read_only: bool = False,
@@ -251,8 +281,9 @@ def open_backend(
     Raises
     ------
     ConfigError
-        On an unknown backend name, a bad `MEMMAN_POSTGRES_*` key, or
-        a postgres store with no DSN.
+        On an unknown backend name, a bad `MEMMAN_POSTGRES_*` key, a
+        postgres store with no DSN, or a backend whose extra is not
+        installed.
     StoreMissingError
         The store does not exist and `create` is False. Nothing is
         written.
@@ -264,8 +295,9 @@ def open_backend(
     merged = dict(os.environ)
     merged.update(config.parse_env_file(config.env_file_path(data_dir)))
     validate_all(merged)
-    backend = desc.open_backend(
-        store, data_dir, read_only=read_only, create=create)
+    with _missing_extra_as_config_error(store, desc):
+        backend = desc.open_backend(
+            store, data_dir, read_only=read_only, create=create)
     if name == 'sqlite':
         from memman.store.overlay import BRANCH_PARENT, OverlayBackend
         parent = backend.meta.get(BRANCH_PARENT)
@@ -288,15 +320,8 @@ def store_exists(store: str, data_dir: str) -> bool:
     if not _db.valid_store_name(store):
         raise ConfigError(f'invalid store name {store!r}')
     desc = descriptor(resolve_store_backend(store, data_dir))
-    extras = {pkg.replace('-', '_') for pkg in desc.extras_packages}
-    try:
+    with _missing_extra_as_config_error(store, desc):
         return desc.store_exists_fn(store, data_dir)
-    except ImportError as exc:
-        if (exc.name or '').split('.')[0] not in extras:
-            raise
-        raise ConfigError(
-            f'store {store!r} uses the {desc.name} backend, which needs'
-            f' the memman[{desc.name}] extra: {exc}') from exc
 
 
 def list_stores(data_dir: str) -> list[str]:
