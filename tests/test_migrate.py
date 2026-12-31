@@ -15,6 +15,7 @@ from click.testing import CliRunner
 from memman import config
 from memman.cli import cli
 from memman.embed.fingerprint import META_KEY, seed_default_fingerprint
+from memman.embed.vector import serialize_vector
 from memman.migrate import MigrateInsight, MigrationPayload, SchemaState
 from memman.migrate import inspect_target_schemas, preflight
 from memman.store.db import open_db, set_meta, store_dir
@@ -275,6 +276,114 @@ def test_migrate_cli_yes_flag_skips_prompt(
         with psycopg.connect(pg_dsn, autocommit=True) as conn:
             with conn.cursor() as cur:
                 cur.execute(f'drop schema if exists {schema} cascade')
+
+
+def _seed_width_rows(
+        data_dir: Path, store: str,
+        rows: list[tuple[str, int, str | None, str | None]]) -> None:
+    """Build a 512-dimension store from (id, width, replaced_by, deleted_at).
+    """
+    now = '2026-01-01T00:00:00Z'
+    db = open_db(store_dir(str(data_dir), store))
+    try:
+        db.conn.executemany(
+            'insert into insights (id, content, embedding, created_at,'
+            ' updated_at, replaced_by, deleted_at)'
+            ' values (?, ?, ?, ?, ?, ?, ?)',
+            [(row_id, f'text of {row_id}', serialize_vector([0.5] * width),
+              now, now, replaced_by, deleted_at)
+             for row_id, width, replaced_by, deleted_at in rows])
+        db.conn.commit()
+        set_meta(db, 'embed_fingerprint', '{"model":"fixture","dim":512}')
+    finally:
+        db.close()
+
+
+def test_migrate_cli_drops_an_old_width_vector_of_a_retired_row(
+        tmp_path, env_file, pg_dsn):
+    """A retired row at another vector width migrates without its vector.
+
+    Mutation: every stored vector copied, which fails the migration on the
+        column width; or every retired row's vector dropped; or the row
+        itself left behind.
+    Oracle: hand-listed ids, each with whether its vector survives.
+    """
+    env_file('MEMMAN_DEFAULT_POSTGRES_DSN', pg_dsn)
+    data_dir = tmp_path / 'memman'
+    store = 'mig_old_width'
+    deleted_at = '2026-01-02T00:00:00Z'
+    _seed_width_rows(data_dir, store, [
+        ('current', 512, None, None),
+        ('replaced-old', 256, 'current', None),
+        ('deleted-old', 1024, None, deleted_at),
+        ('replaced-same', 512, 'current', None),
+        ('deleted-same', 512, None, deleted_at),
+        ])
+    drop_postgres_store(store, pg_dsn)
+
+    try:
+        result = CliRunner().invoke(
+            cli, [
+                '--data-dir', str(data_dir),
+                'migrate', '--store', store, '--yes'],
+            catch_exceptions=False)
+        assert result.exit_code == 0, result.output
+        with psycopg.connect(pg_dsn, autocommit=True) as conn:
+            has_vector = dict(conn.execute(
+                'select id, embedding is not null'
+                f' from {_store_schema(store)}.insights').fetchall())
+    finally:
+        drop_postgres_store(store, pg_dsn)
+
+    assert has_vector == {
+        'current': True,
+        'replaced-old': False,
+        'deleted-old': False,
+        'replaced-same': True,
+        'deleted-same': True,
+        }
+
+
+@pytest.mark.parametrize('flag', ['--dry-run', '--yes'])
+def test_migrate_cli_refuses_a_current_row_at_another_width(
+        tmp_path, env_file, pg_dsn, flag):
+    """A current row at another vector width stops the migration untouched.
+
+    Mutation: the current row's vector dropped like a retired one's; the
+        check left to the Postgres write, so a dry run passes; or the
+        target schema dropped before the check.
+    Oracle: the command that converts the row, the unset backend key, and
+        a table created by hand in the target schema.
+    """
+    env_file('MEMMAN_DEFAULT_POSTGRES_DSN', pg_dsn)
+    data_dir = tmp_path / 'memman'
+    store = 'mig_current_width'
+    _seed_width_rows(data_dir, store, [
+        ('current', 512, None, None),
+        ('current-old', 256, None, None),
+        ])
+    schema = _store_schema(store)
+    drop_postgres_store(store, pg_dsn)
+    with psycopg.connect(pg_dsn, autocommit=True) as conn:
+        conn.execute(f'create schema {schema}')
+        conn.execute(f'create table {schema}.insights (id text)')
+
+    try:
+        result = CliRunner().invoke(
+            cli, [
+                '--data-dir', str(data_dir),
+                'migrate', '--store', store, flag],
+            catch_exceptions=False)
+        with psycopg.connect(pg_dsn, autocommit=True) as conn:
+            target = conn.execute(
+                'select to_regclass(%s)', (f'{schema}.insights',)).fetchone()
+    finally:
+        drop_postgres_store(store, pg_dsn)
+
+    assert result.exit_code == 1, result.output
+    assert f'memman --store {store} embed reembed' in result.output
+    assert config.get(config.BACKEND_FOR(store)) != 'postgres'
+    assert target[0] is not None
 
 
 def test_migrate_cli_per_store_dsn_without_default(

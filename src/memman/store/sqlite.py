@@ -17,7 +17,7 @@ import logging
 import os
 import shutil
 import sqlite3
-from collections.abc import Iterator
+from collections.abc import Generator
 from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import datetime, timezone
@@ -489,7 +489,7 @@ class SqliteBackend(Backend):
         return self._db.path
 
     @contextmanager
-    def transaction(self) -> Iterator[None]:
+    def transaction(self) -> Generator[None, None, None]:
         """Run a block in one `begin immediate` write transaction.
 
         Commits when the block returns and rolls back when it raises.
@@ -514,13 +514,13 @@ class SqliteBackend(Backend):
             self._db._in_tx = False
 
     @contextmanager
-    def reembed_lock(self, name: str) -> Iterator[bool]:
+    def reembed_lock(self, name: str) -> Generator[bool, None, None]:
         """Yield True: SQLite runs single-process, so the lock is free.
         """
         yield True
 
     @contextmanager
-    def swap_lock(self) -> Iterator[bool]:
+    def swap_lock(self) -> Generator[bool, None, None]:
         """Yield whether this handle holds the store's swap lock.
 
         An exclusive, non-blocking flock on `swap.lock` beside the
@@ -576,7 +576,7 @@ class SqliteBackend(Backend):
             _node.swap_abort_sqlite(self._db)
 
     @contextmanager
-    def recall_session(self) -> Iterator[SqliteRecallSession]:
+    def recall_session(self) -> Generator[SqliteRecallSession, None, None]:
         """Yield a session that reads the live database.
         """
         session = SqliteRecallSession(db=self._db)
@@ -807,6 +807,26 @@ class SqliteMigrator(Migrator):
         target_root.mkdir(mode=0o755, exist_ok=True, parents=True)
 
     def gather(self, store: str) -> MigrationPayload:
+        """Read the full store contents into a portable payload.
+
+        Parameters
+        ----------
+        store : str
+            Store name.
+
+        Returns
+        -------
+        MigrationPayload
+            Every row. A replaced or deleted one whose vector width
+            differs from the store's fingerprint has `embedding` None.
+
+        Raises
+        ------
+        MigrateError
+            The store is missing or does not open, it has no
+            fingerprint, or a current row's vector width differs from
+            the fingerprint.
+        """
         path = self._store_path(store)
         if not path.exists():
             raise MigrateError(
@@ -828,6 +848,19 @@ class SqliteMigrator(Migrator):
                 _raw_row(r) for r in conn.execute(
                     f'select {_RAW_COLUMNS} from insights order by id')
                 ]
+            for ins in insights:
+                if (ins.embedding is None
+                        or len(ins.embedding) == fingerprint.dim):
+                    continue
+                if ins.replaced_by is None and ins.deleted_at is None:
+                    raise MigrateError(
+                        f'sqlite store {store!r} holds a current memory'
+                        f' ({ins.id}) whose vector has'
+                        f' {len(ins.embedding)} dimensions, and the store'
+                        f' records {fingerprint.dim}; run `memman --store'
+                        f' {store} embed reembed`, which converts every'
+                        f' SQLite store to MEMMAN_EMBED_MODEL')
+                ins.embedding = None
 
             op_rows = conn.execute("""
 select id, operation, insight_id, detail, created_at,

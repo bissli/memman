@@ -4246,11 +4246,11 @@ def migrate(
                 for s in todo:
                     try:
                         src_migrator.preflight_source(s)
+                        payload = src_migrator.gather(s)
                         if states[s] in {
                                 SchemaState.EMPTY,
                                 SchemaState.POPULATED}:
                             drop_postgres_store(s, dsn)
-                        payload = src_migrator.gather(s)
                         tgt_migrator.apply(s, payload)
                         with _connection(dsn, autocommit=True) as conn:
                             _verify_destination_counts(
