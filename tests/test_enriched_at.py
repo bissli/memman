@@ -12,6 +12,7 @@ from memman.embed.client import Client
 from memman.embed.fingerprint import bound_embedder
 from memman.pipeline import enrich as enrich_mod
 from memman.pipeline.enrich import enrich_pending
+from memman.store.db import open_db
 from memman.store.node import insert_insight
 from tests.conftest import insert_pending as _insert_pending
 from tests.conftest import invoke, make_insight
@@ -294,6 +295,8 @@ def test_enrich_holds_the_drain_lock_while_it_works(mm_runner, monkeypatch):
             busy.append(True)
         return real()
 
+    with open_db(data_dir + '/data/default') as db:
+        insert_insight(db, make_insight(id='held-1', content='One row'))
     monkeypatch.setattr(memman_cli, '_get_llm_client_or_fail', _probe)
     result = invoke(mm_runner, ['enrich'])
 

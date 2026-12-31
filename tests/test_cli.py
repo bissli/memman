@@ -7,6 +7,7 @@ import json
 import logging
 import pathlib
 import re
+from contextlib import contextmanager
 from unittest.mock import patch
 
 import pytest
@@ -1274,6 +1275,52 @@ class TestEnrich:
         assert pending == 0, (
             'all insights should be enrich-attempted after rebuild')
         db.close()
+
+    def test_enrich_empty_store_needs_no_llm_client(self, runner):
+        """`enrich` on an empty store succeeds with no LLM configured.
+
+        Mutation: resolving the LLM client before the empty-store check,
+            so a host with no endpoint or key exits 1 with no work to do.
+        Oracle: a get_llm_client stub that raises ConfigError.
+        """
+        with patch('memman.llm.client.get_llm_client',
+                   side_effect=ConfigError('MEMMAN_API_KEY is not set')):
+            result = invoke(runner, ['enrich'])
+        assert result.exit_code == 0, result.output
+        assert json.loads(result.output) == {'processed': 0, 'remaining': 0}
+
+    @pytest.mark.parametrize(
+        'flags', [[], ['--stranded-only']], ids=['all', 'stranded only'])
+    def test_enrich_reads_its_rows_inside_the_rebuild_lock(
+            self, runner, monkeypatch, flags):
+        """A row that lands before the lock is granted is enriched too.
+
+        Mutation: reading the ids, or the count that limits the stranded
+            query, before `reembed_lock`.
+        Oracle: a lock stub that adds a second stranded row as it is
+            taken, so a correct run processes two rows.
+        """
+        _, data_dir = runner
+        store_path = data_dir + '/data/default'
+
+        def _add_stranded(id: str) -> None:
+            db = open_db(store_path)
+            insert_insight(db, make_insight(id=id, content=f'Row {id}'))
+            db._conn.execute(
+                'update insights set enrich_attempted_at = ? where id = ?',
+                ('2024-01-01T00:00:00+00:00', id))
+            db.close()
+
+        @contextmanager
+        def _late_row_lock(self, name):
+            _add_stranded('late')
+            yield True
+
+        _add_stranded('early')
+        monkeypatch.setattr(SqliteBackend, 'reembed_lock', _late_row_lock)
+        result = invoke(runner, ['enrich', *flags])
+        assert result.exit_code == 0, result.output
+        assert json.loads(result.output)['processed'] == 2
 
 
 class TestEnrichIsolation:

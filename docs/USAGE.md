@@ -621,7 +621,6 @@ memman scheduler start
 - Without `--stranded-only`, `enrich` processes every current memory. Both modes support SQLite and Postgres and require a stopped scheduler, except with `--dry-run`.
 - The command works in batches of 20 and prints `{processed, remaining}`. `remaining` counts memories still waiting for enrichment after the run.
 - `--stranded-only` selects memories with an enrichment attempt and no completion. `doctor` reports their count as `stranded`.
-- `--progress-jsonl` writes one JSON progress line per memory to stderr.
 - `enrich` refuses a second rebuild on a store while one runs. A run without `--dry-run` holds `drain.lock`, so it also refuses beside a drain, `embed swap` or `embed reembed`.
 
 ---

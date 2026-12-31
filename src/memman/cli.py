@@ -4455,25 +4455,30 @@ def prime() -> None:
     click.echo(shipped, nl=False)
 
 
-def _enrich_stranded_only(
-        ctx: click.Context, *, dry_run: bool,
-        progress_jsonl: bool) -> None:
-    """Stranded-only branch of `enrich`.
-
-    Filters work to stranded rows: attempted, never enriched. Works on
-    SQLite and Postgres. Lock + predicate + reset run inside a single
-    `reembed_lock('rebuild')` window so a concurrent wholesale rebuild
-    cannot race.
+@cli.command('enrich')
+@click.option('--dry-run', is_flag=True, default=False,
+              help='Show counts without modifying DB')
+@click.option('--stranded-only', is_flag=True, default=False,
+              help='Re-enrich only stranded rows: attempted, never'
+                   ' enriched. Cross-backend (works on Postgres).')
+@click.pass_context
+def enrich(ctx: click.Context, dry_run: bool, stranded_only: bool) -> None:
+    """Re-enrich all insights through the full LLM pipeline.
     """
     from memman.pipeline.enrich import MAX_ENRICH_BATCH, enrich_pending
 
+    if not dry_run:
+        _require_stopped('rebuild')
+        ctx.call_on_close(functools.partial(
+            release, branch_mod._acquire_drain_lock(ctx.obj['data_dir'])))
+    mode = {'mode': 'stranded-only'} if stranded_only else {}
+
     with _active_backend(ctx) as backend:
-        stranded = backend.nodes.enrichment_coverage().stranded
         if dry_run:
-            _json_out({
-                'mode': 'stranded-only', 'total': stranded,
-                'dry_run': 1,
-                })
+            total = (
+                backend.nodes.enrichment_coverage().stranded
+                if stranded_only else len(backend.nodes.get_active_ids()))
+            _json_out({**mode, 'total': total, 'dry_run': 1})
             return
 
         with backend.reembed_lock('rebuild') as held:
@@ -4481,16 +4486,15 @@ def _enrich_stranded_only(
                 raise click.ClickException(
                     'another enrich run is in progress on this store')
 
-            stranded_ids = backend.nodes.get_unenriched_attempted_ids(
-                limit=stranded)
-            total_count = len(stranded_ids)
-
-            if total_count == 0:
-                stats = {
-                    'processed': 0, 'remaining': 0,
-                    'mode': 'stranded-only',
-                    'skipped': 'no_stranded_rows',
-                    }
+            if stranded_only:
+                ids = backend.nodes.get_unenriched_attempted_ids(
+                    limit=backend.nodes.enrichment_coverage().stranded)
+            else:
+                ids = backend.nodes.get_active_ids()
+            if not ids:
+                stats = {'processed': 0, 'remaining': 0, **mode}
+                if stranded_only:
+                    stats['skipped'] = 'no_stranded_rows'
                 _json_out(stats)
                 return
 
@@ -4500,32 +4504,19 @@ def _enrich_stranded_only(
             processed = 0
 
             bar = tqdm(
-                total=total_count, desc='Rebuilding (stranded)',
+                total=len(ids), desc='Rebuilding',
                 unit='insight', file=sys.stderr,
                 dynamic_ncols=True,
                 disable=not sys.stderr.isatty())
 
-            done_count = 0
-
             def _on_progress(stage: str, insight: Insight) -> None:
-                nonlocal done_count
                 preview = insight.content[:40].replace('\n', ' ')
                 bar.set_description(f'{stage}: {preview}')
                 if stage == 'done':
                     bar.update(1)
-                    done_count += 1
-                    if progress_jsonl:
-                        sys.stderr.write(json.dumps({
-                            'event': 'progress',
-                            'stage': 'done',
-                            'n': done_count,
-                            'total': total_count,
-                            }) + '\n')
-                        sys.stderr.flush()
 
-            for i in range(0, total_count, MAX_ENRICH_BATCH):
-                batch_ids = stranded_ids[i:i + MAX_ENRICH_BATCH]
-                backend.nodes.reset_for_rebuild(batch_ids)
+            for i in range(0, len(ids), MAX_ENRICH_BATCH):
+                backend.nodes.reset_for_rebuild(ids[i:i + MAX_ENRICH_BATCH])
 
                 while True:
                     count = enrich_pending(
@@ -4539,111 +4530,12 @@ def _enrich_stranded_only(
 
             bar.set_description('Done')
             bar.close()
-
-            remaining = backend.nodes.count_pending_enrich()
 
             stats = {
-                'processed': processed, 'remaining': remaining,
-                'mode': 'stranded-only',
+                'processed': processed,
+                'remaining': backend.nodes.count_pending_enrich(),
+                **mode,
                 }
-            backend.oplog.log(
-                operation='rebuild', insight_id='',
-                detail=json.dumps(stats))
-            _json_out(stats)
-
-
-@cli.command('enrich')
-@click.option('--dry-run', is_flag=True, default=False,
-              help='Show counts without modifying DB')
-@click.option('--progress-jsonl', is_flag=True, default=False,
-              help='Emit one JSON line per done event to stderr'
-                   ' (for parents that capture stderr and need streaming'
-                   ' progress while the inner tqdm bar is suppressed).')
-@click.option('--stranded-only', is_flag=True, default=False,
-              help='Re-enrich only stranded rows: attempted, never'
-                   ' enriched. Cross-backend (works on Postgres).')
-@click.pass_context
-def enrich(ctx: click.Context, dry_run: bool,
-           progress_jsonl: bool, stranded_only: bool) -> None:
-    """Re-enrich all insights through the full LLM pipeline.
-    """
-    if not dry_run:
-        _require_stopped('rebuild')
-        ctx.call_on_close(functools.partial(
-            release, branch_mod._acquire_drain_lock(ctx.obj['data_dir'])))
-    if stranded_only:
-        _enrich_stranded_only(
-            ctx, dry_run=dry_run, progress_jsonl=progress_jsonl)
-        return
-
-    from memman.pipeline.enrich import MAX_ENRICH_BATCH, enrich_pending
-
-    with _active_backend(ctx) as backend:
-        all_ids = backend.nodes.get_active_ids()
-        total_count = len(all_ids)
-
-        if dry_run:
-            _json_out({'total': total_count, 'dry_run': 1})
-            return
-
-        llm_client = _get_llm_client_or_fail()
-        ec = fingerprint.bound_embedder(backend)
-
-        if total_count == 0:
-            _json_out({'processed': 0, 'remaining': 0})
-            return
-
-        with backend.reembed_lock('rebuild') as held:
-            if not held:
-                raise click.ClickException(
-                    'another enrich run is in progress on this store')
-
-            processed = 0
-
-            bar = tqdm(
-                total=total_count, desc='Rebuilding',
-                unit='insight', file=sys.stderr,
-                dynamic_ncols=True,
-                disable=not sys.stderr.isatty())
-
-            done_count = 0
-
-            def _on_progress(stage: str, insight: Insight) -> None:
-                nonlocal done_count
-                preview = insight.content[:40].replace('\n', ' ')
-                bar.set_description(f'{stage}: {preview}')
-                if stage == 'done':
-                    bar.update(1)
-                    done_count += 1
-                    if progress_jsonl:
-                        sys.stderr.write(json.dumps({
-                            'event': 'progress',
-                            'stage': 'done',
-                            'n': done_count,
-                            'total': total_count,
-                            }) + '\n')
-                        sys.stderr.flush()
-
-            for i in range(0, total_count, MAX_ENRICH_BATCH):
-                batch_ids = all_ids[i:i + MAX_ENRICH_BATCH]
-                backend.nodes.reset_for_rebuild(batch_ids)
-
-                while True:
-                    count = enrich_pending(
-                        backend,
-                        llm_client=llm_client,
-                        embed_client=ec,
-                        on_progress=_on_progress)
-                    processed += count
-                    if count == 0:
-                        break
-
-            bar.set_description('Done')
-            bar.close()
-
-            remaining = backend.nodes.count_pending_enrich()
-
-            stats = {'processed': processed, 'remaining': remaining}
             backend.oplog.log(
                 operation='rebuild', insight_id='',
                 detail=json.dumps(stats))
