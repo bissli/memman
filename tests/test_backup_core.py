@@ -507,6 +507,26 @@ class TestRestore:
         env = config.parse_env_file(config.env_file_path(fresh))
         assert env[config.API_KEY] == 'host-secret'
 
+    def test_preserves_the_hosts_worker_interval(self, tmp_path, env_file):
+        """Restore leaves the target host's MEMMAN_INTERVAL alone.
+
+        Mutation: bundling MEMMAN_INTERVAL, so the next install applies the
+            source host's interval, or refuses one below 60 from a serve host.
+        Oracle: the interval written to the target's env before the restore,
+            different from the source's.
+        """
+        data_dir = _data_dir()
+        _seed_store(data_dir, 'default', n=1)
+        env_file('MEMMAN_INTERVAL', '5')
+        bundle = build_bundle(data_dir, str(tmp_path / 'archive_iv'))['bundle']
+        fresh = str(tmp_path / 'fresh_iv')
+        _write_env_keys({'MEMMAN_INTERVAL': '300'}, data_dir=fresh)
+
+        restore(bundle, fresh)
+
+        env = config.parse_env_file(config.env_file_path(fresh))
+        assert env['MEMMAN_INTERVAL'] == '300'
+
     def test_partial_failure_isolated(self, tmp_path, monkeypatch):
         """A per-store restore failure is isolated; other stores restore.
 

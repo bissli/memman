@@ -705,7 +705,7 @@ A bundle consists of a `.tar.gz` archive and an adjacent manifest that `backup l
 
 The bundle copies the queue before the stores, so a restored installation keeps its pending writes. The manifest records their count as `queue_pending`. Queue UUIDs prevent restored writes from duplicating memories already captured in a store snapshot.
 
-**Excluded settings.** The bundle's `env.nonsecret` member leaves out `MEMMAN_API_KEY`, `MEMMAN_DEFAULT_POSTGRES_DSN`, every `MEMMAN_POSTGRES_DSN_<store>`, and the host's own `MEMMAN_BACKUP_*` keys. It keeps per-store backend keys and model and endpoint settings.
+**Excluded settings.** The bundle's `env.nonsecret` member leaves out `MEMMAN_API_KEY`, `MEMMAN_DEFAULT_POSTGRES_DSN`, every `MEMMAN_POSTGRES_DSN_<store>`, and the host's own `MEMMAN_BACKUP_*` and `MEMMAN_INTERVAL` keys. It keeps per-store backend keys and model and endpoint settings.
 
 **Restore.**
 

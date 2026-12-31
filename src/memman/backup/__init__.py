@@ -51,11 +51,11 @@ ENV_NONSECRET_NAME = 'env.nonsecret'
 BUNDLE_PREFIX = 'memman-backup'
 INCOMING_DIRNAME = '.memman-incoming'
 
-# Env keys describing THIS host's backup schedule (not portable config);
-# excluded from the bundle so a restore onto another host never silently
-# adopts the source host's cron/target/retention.
+# A restore onto another host must not adopt the source host's
+# schedules.
 _HOST_LOCAL_KEYS = frozenset({
-    config.BACKUP_CRON, config.BACKUP_TARGET, config.BACKUP_KEEP})
+    config.BACKUP_CRON, config.BACKUP_TARGET, config.BACKUP_KEEP,
+    config.INTERVAL})
 
 
 def _online_copy(src_db_path: str, dst_db_path: Path) -> None:
