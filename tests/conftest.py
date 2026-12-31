@@ -211,7 +211,7 @@ def _write_default_env_file(
     credentials captured from the shell instead. Tests that need the
     broken state opt out via `@pytest.mark.no_default_env`.
     """
-    data_dir.mkdir(parents=True, exist_ok=True)
+    data_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
     path = data_dir / config.ENV_FILENAME
     secrets = dict(_TEST_MOCK_SECRETS)
     if real_secrets:

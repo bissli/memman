@@ -419,21 +419,30 @@ def check_per_store_keys(data_dir: str) -> dict[str, Any]:
         }
 
 
-def check_env_permissions() -> dict[str, Any]:
-    """Verify ~/.memman/env is 0600 and ~/.memman is 0700.
+def check_env_permissions(data_dir: str) -> dict[str, Any]:
+    """Verify the data dir is 0700 and its env file is 0600.
 
-    A missing directory or env file passes, since a fresh install has
-    no keys yet. A missing env file still warns when the directory is
-    open to group or other.
+    Parameters
+    ----------
+    data_dir : str
+        Data directory holding the env file.
+
+    Returns
+    -------
+    dict[str, Any]
+        `name`, `status`, and a `detail` with the paths, their modes,
+        and the `issues` behind a `fail`. A missing directory or env
+        file passes, since a fresh install has no keys yet. A missing
+        env file still warns when the directory is open to group or
+        other.
     """
-    home = Path.home()
-    mm_dir = home / '.memman'
-    env_file = mm_dir / 'env'
+    env_file = config.env_file_path(data_dir)
+    mm_dir = env_file.parent
     detail: dict[str, Any] = {'mm_dir': str(mm_dir), 'env_file': str(env_file)}
 
     if not mm_dir.is_dir():
         return {'name': 'env_permissions', 'status': 'pass',
-                'detail': {**detail, 'reason': 'no ~/.memman directory'}}
+                'detail': {**detail, 'reason': f'no {mm_dir} directory'}}
 
     dir_mode = stat.S_IMODE(os.stat(mm_dir).st_mode)
     detail['dir_mode'] = oct(dir_mode)
@@ -450,7 +459,7 @@ def check_env_permissions() -> dict[str, Any]:
     if env_mode & 0o077:
         issues.append('env file not 0600')
     if dir_mode & 0o077:
-        issues.append('~/.memman not 0700')
+        issues.append(f'{mm_dir} not 0700')
 
     detail['issues'] = issues
     status = 'pass' if not issues else 'fail'
@@ -1014,7 +1023,7 @@ def run_all_checks(
             check_per_store_keys(data_dir),
             check_stale_post_migrate_source(data_dir),
             check_branches(data_dir),
-            check_env_permissions(),
+            check_env_permissions(data_dir),
             check_claude_hooks(),
             check_codex_skill(),
             check_scheduler_state(),

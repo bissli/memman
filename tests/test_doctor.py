@@ -481,25 +481,55 @@ class TestHardening:
         (0o600, 'pass', False),
     ])
     def test_env_permissions(
-            self, tmp_path, monkeypatch, mode, expected_status, assert_issue):
+            self, tmp_path, mode, expected_status, assert_issue):
         """Verify the check passes for a missing or 0600 env file and fails 0644.
 
         Mutation: comparing the mode with the wrong mask, or skipping a
             world-readable file.
-        Oracle: files chmodded to known modes under a fake home.
+        Oracle: files chmodded to known modes.
         """
-        monkeypatch.setattr(Path, 'home', lambda: tmp_path)
+        mm = tmp_path / '.memman'
         if mode is not None:
-            mm = tmp_path / '.memman'
             mm.mkdir(mode=0o700)
             env = mm / 'env'
             env.write_text('MEMMAN_API_KEY=fake\n')
             env.chmod(mode)
-        result = check_env_permissions()
+        result = check_env_permissions(str(mm))
         assert result['status'] == expected_status
         if assert_issue:
             assert any('env file' in issue
                        for issue in result['detail']['issues'])
+
+    @pytest.mark.parametrize(('dir_mode', 'env_mode', 'issue'), [
+        (0o700, 0o644, 'env file not 0600'),
+        (0o755, 0o600, '{data_dir} not 0700'),
+        ], ids=['env', 'dir'])
+    def test_doctor_checks_permissions_of_the_data_dir_in_use(
+            self, tmp_backend, tmp_path, monkeypatch, dir_mode, env_mode,
+            issue):
+        """Verify an open data dir outside ~/.memman fails doctor's check.
+
+        Mutation: the check reading ~/.memman whatever the data dir, so
+            keys another user can read pass.
+        Oracle: modes set by hand on a data dir beside a fake home that
+            holds no ~/.memman, and that dir's path in the message.
+        """
+        home = tmp_path / 'home'
+        home.mkdir()
+        monkeypatch.setattr(Path, 'home', lambda: home)
+        data_dir = tmp_path / 'elsewhere'
+        data_dir.mkdir()
+        env = data_dir / 'env'
+        env.write_text('MEMMAN_API_KEY=fake\n')
+        env.chmod(env_mode)
+        data_dir.chmod(dir_mode)
+
+        report = run_all_checks(tmp_backend, str(data_dir))
+
+        check = next(entry for entry in report['checks']
+                     if entry['name'] == 'env_permissions')
+        assert check['status'] == 'fail'
+        assert check['detail']['issues'] == [issue.format(data_dir=data_dir)]
 
     def test_scheduler_state_warn_when_uninstalled(self, monkeypatch):
         """Scheduler-not-installed is a warn, not a fail.
