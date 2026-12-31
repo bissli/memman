@@ -44,7 +44,8 @@ from memman.embed.fingerprint import Fingerprint, write_fingerprint
 from memman.exceptions import ConfigError, EmbedCredentialError
 from memman.exceptions import EmbedFingerprintError
 from memman.migrate import MigrateError, SchemaState
-from memman.migrate import _verify_destination_counts, held_drain_lock
+from memman.migrate import _verify_destination_counts, compare_counts
+from memman.migrate import held_drain_lock
 from memman.queue import STATUS_FAILED, claim, discard_row, enqueue
 from memman.queue import find_pending, find_pending_replace, finish_worker_run
 from memman.queue import get_row, last_worker_run, list_pending, list_rows
@@ -4362,6 +4363,20 @@ def migrate(
                     tgt_migrator = SqliteMigrator(str(scratch))
                     tgt_migrator.preflight_target(s)
                     tgt_migrator.apply(s, payload)
+                    with open_read_only(str(produced)) as db:
+                        compare_counts(
+                            s,
+                            expected={
+                                'insights': len(payload.insights),
+                                'oplog': len(payload.oplog),
+                                'meta': len(payload.meta),
+                                },
+                            actual={
+                                table: db._query(
+                                    f'select count(*) from {table}'
+                                    ).fetchone()[0]
+                                for table in ('insights', 'oplog', 'meta')
+                                })
                     click.echo(
                         f'{s}: insights={len(payload.insights)}'
                         f' oplog={len(payload.oplog)}'

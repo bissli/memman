@@ -457,6 +457,68 @@ def test_migrate_cli_to_sqlite_archives_dump_and_drops_schema(
         _drop_schema(pg_dsn, store)
 
 
+def test_migrate_cli_to_sqlite_refuses_a_short_copy(
+        tmp_path, env_file, pg_dsn, monkeypatch):
+    """Verify a SQLite copy one oplog row short stops the migration.
+
+    Mutation: printing "(verified)" with no count of the new store, or
+        counting after the env key moved.
+    Oracle: a wrapped apply that deletes one of two oplog rows, the env
+        file text, the absent target directory and the rows left on
+        Postgres.
+    """
+    store = 'rb_short_copy'
+    data_dir = tmp_path / 'memman'
+    source = _seed_sqlite_store(data_dir, store)
+    db = open_db(str(source))
+    try:
+        for detail in ('first', 'second'):
+            db.conn.execute(
+                'insert into oplog (operation, insight_id, detail,'
+                ' created_at) values (?, ?, ?, ?)',
+                ('add', f'rb-{store}-1', detail, '2026-01-01T00:00:00Z'))
+        db.conn.commit()
+    finally:
+        db.close()
+    _drop_schema(pg_dsn, store)
+    real_apply = SqliteMigrator.apply
+
+    def short_apply(self, store_arg, payload):
+        real_apply(self, store_arg, payload)
+        copied = open_db(store_dir(self.data_dir, store_arg))
+        try:
+            copied.conn.execute("delete from oplog where detail = 'second'")
+            copied.conn.commit()
+        finally:
+            copied.close()
+
+    try:
+        payload = SqliteMigrator(str(data_dir)).gather(store)
+        PostgresMigrator(dsn=pg_dsn).apply(store, payload)
+        shutil.rmtree(source)
+        env_file('MEMMAN_BACKEND_' + store, 'postgres')
+        env_file('MEMMAN_POSTGRES_DSN_' + store, pg_dsn)
+        monkeypatch.setattr(SqliteMigrator, 'apply', short_apply)
+
+        result = CliRunner().invoke(
+            cli, [
+                '--data-dir', str(data_dir),
+                'migrate', '--to', 'sqlite',
+                '--store', store, '--yes'],
+            catch_exceptions=False)
+
+        assert result.exit_code == 1, result.output
+        assert 'oplog: source=2 dest=1' in result.output
+        env_text = (data_dir / 'env').read_text()
+        assert f'MEMMAN_BACKEND_{store}=postgres' in env_text
+        assert not source.exists()
+        assert not list(data_dir.glob('migrate-*'))
+        kept = PostgresMigrator(dsn=pg_dsn).gather(store)
+        assert len(kept.oplog) == 2
+    finally:
+        _drop_schema(pg_dsn, store)
+
+
 def test_migrate_cli_to_sqlite_errors_when_pg_dump_missing(
         tmp_path, env_file, pg_dsn, monkeypatch):
     """Verify a reverse migrate without pg_dump fails with an install hint.

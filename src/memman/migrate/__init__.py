@@ -393,9 +393,30 @@ def _verify_destination_counts(
     with pg_conn.cursor() as cur:
         cur.execute(sql)
         ins, oplog, meta = cur.fetchone()
-    actual = {
+    compare_counts(store, expected, {
         'insights': int(ins), 'oplog': int(oplog), 'meta': int(meta),
-        }
+        })
+
+
+def compare_counts(
+        store: str, expected: dict[str, int],
+        actual: dict[str, int]) -> None:
+    """Raise when a migrated store's row counts differ from its source.
+
+    Parameters
+    ----------
+    store : str
+        Store name, for the error message.
+    expected : dict[str, int]
+        Source counts keyed `insights`, `oplog`, `meta`.
+    actual : dict[str, int]
+        Destination counts under the same keys.
+
+    Raises
+    ------
+    MigrateError
+        On any mismatch, naming the per-table counts.
+    """
     diffs = [
         (table, expected[table], actual[table])
         for table in ('insights', 'oplog', 'meta')
