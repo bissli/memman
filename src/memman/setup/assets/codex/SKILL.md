@@ -380,12 +380,18 @@ query, re-ask in the store's own words before concluding it is empty.
 Rows assert, and AGENTS.md directs. A row recording a decision is
 history with its reason, and a rule to follow goes in AGENTS.md. A
 row that names a file path or a symbol is a claim about the code at
-the row's `created_at`. Before acting on it, check the path's history
-since that date with `git log --since=<created_at> -- <path>` from
-the project directory. An empty result means the path did not change
-OR the path is not in this repo, since a store can hold rows from
-several repos. `git log -1 -- <path>` confirms the path exists here.
-Only then does an empty result mean the row is current.
+the row's `created_at`. Before acting on it, run two checks from the
+project directory. `git log --since=<created_at>T00:00Z -- <path>` lists
+the commits to the path since that date.
+`git status --short -- <path>` lists its uncommitted edits, and a
+path git does not track. Output from either means the code may
+differ from the row: read the code before relying on the row. When
+an uncommitted edit contradicts the row, the `replace` waits for the
+commit or the end of the task (see Timing). Empty output from both
+means the path did not change OR the path is not in this repo, since
+a store can hold rows from several repos. `git log -1 -- <path>`
+confirms the path exists here. Only then does empty output mean the
+row is current.
 
 For a plain keyword match on every query word, with no query embed
 and no rerank, rows newest first:
