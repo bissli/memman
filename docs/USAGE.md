@@ -254,16 +254,19 @@ Every command that takes a memory id also accepts an unambiguous prefix of one, 
 
 ### Memory content
 
-Each memory holds one self-contained claim, on one line, within 1,000 UTF-8 bytes. The claim is a lasting finding. A finding is worth storing when a later session without it would redo work, repeat a mistake, or ask the user again.
+Each memory holds one self-contained claim, on one line, within 1,000 UTF-8 bytes. The claim is a lasting finding. A finding is worth storing when a later session without it would redo work, repeat a mistake, or ask the user again. A fact that one read or search of the code, config, or cloud account recovers stays out.
 
 Use cases of memories worth storing:
 
 - a user preference, only when it changes future work and no file that loads every session already holds it
-- a decision about the work, with its reason
-- a lasting fact about a system, project, or tool
-- a root cause and its fix, stated as the resulting fact
+- a decision or user ruling about the work, with its reason
+- a system, vendor, or tool fact the code does not show, or a data problem
+- a root cause and its fix
 - an experiment's result and what it means
 - an approach ruled out, with the reason
+- a hard-to-derive conclusion about code: a cause across files, a non-obvious interaction
+
+The agent stores a user correction or ruling about the work at once. A claim about how unsettled code or design works waits for the commit or the end of the task, whichever is first. Any other settled finding never waits.
 
 The agent never stores session state: where a session left off, the next step, a plan and its steps, a commit or release receipt, an open question, the working tree's state, or a pointer to resume. It stores the decision, fact, or result the work reached. A finding may carry a `--meta` pointer to its work folder. Every memory states the claim that holds, never the event that changed it.
 

@@ -14,16 +14,19 @@ The included integrations support Claude Code and Codex. The agent uses memman's
 
 Memories are explicit: the agent chooses their text. memman does not decide which conversation details matter or automatically resolve contradictory claims. The agent uses `replace` to correct a memory and `forget` to remove it from recall.
 
-A memory holds a lasting finding, one that outlives any task or session. A finding is worth storing when a later session without it would redo work, repeat a mistake, or ask the user again.
+A memory holds a lasting finding, one that outlives any task or session. A finding is worth storing when a later session without it would redo work, repeat a mistake, or ask the user again. A fact that one read or search of the code, config, or cloud account recovers stays out.
 
 Use cases of memories worth storing:
 
 - a user preference, only when it changes future work and no file that loads every session already holds it
-- a decision about the work, with its reason
-- a lasting fact about a system, project, or tool
-- a root cause and its fix, stated as the resulting fact
+- a decision or user ruling about the work, with its reason
+- a system, vendor, or tool fact the code does not show, or a data problem
+- a root cause and its fix
 - an experiment's result and what it means
 - an approach ruled out, with the reason
+- a hard-to-derive conclusion about code: a cause across files, a non-obvious interaction
+
+The agent stores a user correction or ruling about the work at once. A claim about how unsettled code or design works waits for the commit or the end of the task, whichever is first. Any other settled finding never waits.
 
 Session state never belongs in a memory: where a session left off, the next step, a plan and its steps, progress through a plan, a finished step or migration, the working-tree state, a commit or release receipt, an open question, or a pointer to resume. The agent stores the decision, fact, or result the work reached. A finding may carry a `--meta` pointer to its work folder. A store branch takes the same content rules as its parent.
 

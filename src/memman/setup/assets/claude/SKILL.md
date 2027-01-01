@@ -34,22 +34,27 @@ memman remember "<thought>"
 
 A finding is worth storing when a later session without it would
 redo work, repeat a mistake, or ask the user again. Anything else
-stays out, however true. Store a user correction, or a claim the
-user asks to keep, at once, even mid-conversation. A claim that is a
-standing rule of behavior goes to the project CLAUDE.md, never to
-memman (see The text). Store anything else as soon as it is worth
-storing. If the next exchange might change it, defer. After each
-response, the agent weighs what is worth storing.
+stays out, however true. Store a user correction or ruling about the
+work, or a claim the user asks to keep, at once, even
+mid-conversation. A claim that is a standing rule of behavior goes
+to the project CLAUDE.md, never to memman (see The text). A claim
+about how unsettled code or design works waits for the commit or the
+end of the task, whichever is first. Any other settled finding, such
+as an experiment's result or a ruled-out approach, never waits.
+After each response, the agent weighs what is worth storing.
 
 Use cases of memories worth storing:
 
 - a user preference, only when it changes future work and no file
   that loads every session already holds it
-- a decision about the work, with its reason
-- a lasting fact about a system, project, or tool
+- a decision or user ruling about the work, with its reason
+- a system, vendor, or tool fact the code does not show, or a data
+  problem
 - a root cause and its fix, stated as the resulting fact
 - an experiment's result and what it means
 - an approach ruled out, with the reason
+- a hard-to-derive conclusion about code: a cause across files, a
+  non-obvious interaction
 
 Four pairs, one worth storing and one not:
 
@@ -69,8 +74,8 @@ Four pairs, one worth storing and one not:
   user liked the look of today's error page."
 
 memman holds lasting findings only. The agent never stores any of
-these, nor any fact the project's code, config, IaC state, or cloud
-account can recover:
+these, nor any fact that one read or search of the project's code,
+config, IaC state, or cloud account recovers:
 
 - session state: where a session left off, the next step or action,
   progress through steps, cycles, or phases, a step, migration, or
@@ -96,8 +101,8 @@ account can recover:
   fact that holds
 - a time-bound observation ("currently", "not yet", "TODO", "should
   be changed to"): store the claim that holds
-- a finding that may still change before the task ends: store it
-  once the task settles it
+- a claim about how unsettled code or design works: store it at the
+  commit or the end of the task (see Timing)
 
 Mixed content: strip line numbers, counts, sizes, and other state
 snapshots. Keep the file path or symbol that locates the claim, and

@@ -33,7 +33,7 @@
         <mxCell id="i_c1" value="&lt;b&gt;Recall&lt;/b&gt;&lt;br&gt;Before a new message, task, topic switch, design decision, or delegation. Focused keywords, never the raw prompt. Skip only a direct follow-up. The agent judges each row against the query, never a fixed score, and opens a row with memman insights show." style="rounded=0;whiteSpace=wrap;html=1;fillColor=#E6FFE6;strokeColor=#82b366;fontSize=10;" vertex="1" parent="1">
           <mxGeometry x="60" y="305" width="235" height="115" as="geometry" />
         </mxCell>
-        <mxCell id="i_c2" value="&lt;b&gt;Remember&lt;/b&gt;&lt;br&gt;Store a correction at once, and any other finding as soon as it is worth storing. A correction replaces the row it corrects. The agent forgets or replaces a related row the new claim makes false." style="rounded=0;whiteSpace=wrap;html=1;fillColor=#E6FFE6;strokeColor=#82b366;fontSize=10;" vertex="1" parent="1">
+        <mxCell id="i_c2" value="&lt;b&gt;Remember&lt;/b&gt;&lt;br&gt;Store a user correction or ruling about the work at once. A claim about how unsettled code or design works waits for the commit or the end of the task. A correction replaces the row it corrects. The agent forgets or replaces a related row the new claim makes false." style="rounded=0;whiteSpace=wrap;html=1;fillColor=#E6FFE6;strokeColor=#82b366;fontSize=10;" vertex="1" parent="1">
           <mxGeometry x="305" y="305" width="235" height="115" as="geometry" />
         </mxCell>
         <mxCell id="i_c3" value="&lt;b&gt;Shape of a memory&lt;/b&gt;&lt;br&gt;One thought per call, one paragraph, subject first. memman refuses text over 1,000 bytes." style="rounded=0;whiteSpace=wrap;html=1;fillColor=#E6FFE6;strokeColor=#82b366;fontSize=10;" vertex="1" parent="1">
@@ -59,7 +59,7 @@
           <mxGeometry x="795" y="755" width="245" height="100" as="geometry" />
         </mxCell>
 
-        <mxCell id="i_response" value="&lt;b&gt;The agent answers, then stores any lasting finding&lt;/b&gt;" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#e1d5e7;strokeColor=#9673a6;fontSize=11;" vertex="1" parent="1">
+        <mxCell id="i_response" value="&lt;b&gt;The agent answers and stores each finding as it settles&lt;/b&gt;" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#e1d5e7;strokeColor=#9673a6;fontSize=11;" vertex="1" parent="1">
           <mxGeometry x="300" y="905" width="500" height="40" as="geometry" />
         </mxCell>
 
